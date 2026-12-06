@@ -1,0 +1,560 @@
+/**
+ * Tool registry: every CoinGecko data fetch is a named "tool".
+ *
+ * Each execution is recorded as a CallRecord (endpoint, params, timestamp,
+ * transport) and assigned a sequential citation id (c1, c2, ...). The memo
+ * composer cites those ids for every figure it prints, so any number in a
+ * due-diligence memo can be traced back to the exact API call behind it.
+ *
+ * Transports, in priority order:
+ *  1. Official CoinGecko TypeScript SDK (@coingecko/coingecko-typescript,
+ *     Apache-2.0) — used when COINGECKO_API_KEY is set (Pro/Analyst or Demo).
+ *  2. GeckoTerminal public API (no key) — the same onchain dataset that
+ *     backs CoinGecko's /onchain/* endpoints, at public rate limits.
+ *
+ * Analyst-only tools (top_holders, holders_chart, top_traders) are
+ * feature-flagged: without a key they return an explicit "unavailable"
+ * outcome and never fabricate a call record or data.
+ */
+import Coingecko from '@coingecko/coingecko-typescript';
+import type { AppConfig } from './config.ts';
+import { fetchJson, HttpError } from './transport.ts';
+import {
+  dig,
+  num,
+  str,
+  type OhlcvDay,
+  type Pool,
+  type RecentTradesSummary,
+  type TokenCore,
+  type TokenInfo,
+  type TopHolder,
+} from './types.ts';
+
+export const NETWORK = 'solana';
+const GT_BASE = 'https://api.geckoterminal.com/api/v2';
+
+export interface CallRecord {
+  /** Citation id used by the memo: "c1", "c2", ... */
+  id: string;
+  tool: string;
+  /** Which transport actually served the call. */
+  via: string;
+  /** Full API path actually called, with real values substituted. */
+  endpoint: string;
+  params: Record<string, string>;
+  fetchedAt: string;
+  ok: boolean;
+  status: number | null;
+  note: string | null;
+}
+
+export interface ToolOutcome<T> {
+  data: T | null;
+  /** The recorded call, or null when the tool never ran (feature-flagged). */
+  call: CallRecord | null;
+  /** Why the tool could not run at all (e.g. Analyst key missing). */
+  unavailable: string | null;
+}
+
+interface Executed<T> {
+  data: T;
+  via: string;
+}
+
+function errorStatus(err: unknown): number | null {
+  if (err instanceof HttpError) return err.status;
+  const s = (err as { status?: unknown } | null)?.status;
+  return typeof s === 'number' ? s : null;
+}
+
+function errorNote(err: unknown): string {
+  if (err instanceof Error) return err.message.slice(0, 300);
+  return String(err).slice(0, 300);
+}
+
+export class ToolRegistry {
+  readonly calls: CallRecord[] = [];
+  private seq = 0;
+  private readonly sdk: Coingecko | null;
+  private readonly cfg: AppConfig;
+
+  constructor(cfg: AppConfig) {
+    this.cfg = cfg;
+    this.sdk = cfg.apiKey
+      ? cfg.keyTier === 'demo'
+        ? new Coingecko({ demoAPIKey: cfg.apiKey })
+        : new Coingecko({ proAPIKey: cfg.apiKey })
+      : null;
+  }
+
+  get hasKey(): boolean {
+    return this.sdk !== null;
+  }
+
+  /** Human label for the keyed transport, for citation records. */
+  private get sdkVia(): string {
+    return this.cfg.keyTier === 'demo'
+      ? 'CoinGecko Demo API (official SDK)'
+      : 'CoinGecko Pro API (official SDK)';
+  }
+
+  private async execute<T>(
+    tool: string,
+    endpoint: string,
+    params: Record<string, string>,
+    body: () => Promise<Executed<T>>,
+  ): Promise<ToolOutcome<T>> {
+    const fetchedAt = new Date().toISOString();
+    try {
+      const { data, via } = await body();
+      const call: CallRecord = {
+        id: `c${++this.seq}`,
+        tool,
+        via,
+        endpoint,
+        params,
+        fetchedAt,
+        ok: true,
+        status: 200,
+        note: null,
+      };
+      this.calls.push(call);
+      return { data, call, unavailable: null };
+    } catch (err) {
+      const call: CallRecord = {
+        id: `c${++this.seq}`,
+        tool,
+        via: this.sdk ? this.sdkVia : 'GeckoTerminal public API',
+        endpoint,
+        params,
+        fetchedAt,
+        ok: false,
+        status: errorStatus(err),
+        note: errorNote(err),
+      };
+      this.calls.push(call);
+      return { data: null, call, unavailable: null };
+    }
+  }
+
+  private analystGate<T>(tool: string): ToolOutcome<T> | null {
+    if (this.sdk) return null;
+    return {
+      data: null,
+      call: null,
+      unavailable:
+        `${tool} requires a CoinGecko Analyst-plan API key; ` +
+        'COINGECKO_API_KEY is not set, so this section was not fetched.',
+    };
+  }
+
+  // ---------------------------------------------------------------- tools
+
+  /** Token identity + headline market data by contract address. */
+  async tokenCore(address: string): Promise<ToolOutcome<TokenCore>> {
+    const endpoint = this.sdk
+      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}`
+      : `/api/v2/networks/${NETWORK}/tokens/${address}`;
+    return this.execute('tokenCore', endpoint, { network: NETWORK, address }, async () => {
+      if (this.sdk) {
+        const raw: unknown = await this.sdk.onchain.networks.tokens.getAddress(address, {
+          network: NETWORK,
+        });
+        return { data: normalizeCore(raw, address), via: this.sdkVia };
+      }
+      const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}`);
+      return { data: normalizeCore(raw, address), via: 'GeckoTerminal public API' };
+    });
+  }
+
+  /** Token info: GT Score, mint/freeze authority, holder distribution. */
+  async tokenInfo(address: string): Promise<ToolOutcome<TokenInfo>> {
+    const endpoint = this.sdk
+      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/info`
+      : `/api/v2/networks/${NETWORK}/tokens/${address}/info`;
+    return this.execute('tokenInfo', endpoint, { network: NETWORK, address }, async () => {
+      if (this.sdk) {
+        const raw: unknown = await this.sdk.onchain.networks.tokens.info.get(address, {
+          network: NETWORK,
+        });
+        return { data: normalizeInfo(raw), via: this.sdkVia };
+      }
+      const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}/info`);
+      return { data: normalizeInfo(raw), via: 'GeckoTerminal public API' };
+    });
+  }
+
+  /** Pools for the token (top pools by reserve), with DEX + pair names. */
+  async tokenPools(address: string): Promise<ToolOutcome<Pool[]>> {
+    const endpoint = this.sdk
+      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/pools`
+      : `/api/v2/networks/${NETWORK}/tokens/${address}/pools`;
+    const params = { network: NETWORK, address, include: 'base_token,quote_token,dex' };
+    return this.execute('tokenPools', endpoint, params, async () => {
+      if (this.sdk) {
+        const raw: unknown = await this.sdk.onchain.networks.tokens.pools.get(address, {
+          network: NETWORK,
+          include: 'base_token,quote_token,dex',
+        });
+        return { data: normalizePools(raw), via: this.sdkVia };
+      }
+      const raw = await fetchJson(
+        `${GT_BASE}/networks/${NETWORK}/tokens/${address}/pools?include=base_token,quote_token,dex`,
+      );
+      return { data: normalizePools(raw), via: 'GeckoTerminal public API' };
+    });
+  }
+
+  /** Daily OHLCV for one pool — the DEX price-history series. */
+  async poolOhlcv(poolAddress: string, days = 30): Promise<ToolOutcome<OhlcvDay[]>> {
+    const endpoint = this.sdk
+      ? `/api/v3/onchain/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day`
+      : `/api/v2/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day`;
+    const params = {
+      network: NETWORK,
+      pool_address: poolAddress,
+      aggregate: '1',
+      limit: String(days),
+      currency: 'usd',
+    };
+    return this.execute('poolOhlcv', endpoint, params, async () => {
+      if (this.sdk) {
+        const raw: unknown = await this.sdk.onchain.networks.pools.ohlcv.getTimeframe('day', {
+          network: NETWORK,
+          pool_address: poolAddress,
+          aggregate: '1',
+          limit: days,
+          currency: 'usd',
+        });
+        return { data: normalizeOhlcv(raw), via: this.sdkVia };
+      }
+      const raw = await fetchJson(
+        `${GT_BASE}/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day?aggregate=1&limit=${days}&currency=usd`,
+      );
+      return { data: normalizeOhlcv(raw), via: 'GeckoTerminal public API' };
+    });
+  }
+
+  /** Recent trades summary for the token (best effort; paid-tier on CoinGecko). */
+  async tokenTrades(address: string): Promise<ToolOutcome<RecentTradesSummary>> {
+    const endpoint = this.sdk
+      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/trades`
+      : `/api/v2/networks/${NETWORK}/tokens/${address}/trades`;
+    return this.execute('tokenTrades', endpoint, { network: NETWORK, address }, async () => {
+      if (this.sdk) {
+        const raw: unknown = await this.sdk.onchain.networks.tokens.trades.get(address, {
+          network: NETWORK,
+        });
+        return { data: normalizeTrades(raw), via: this.sdkVia };
+      }
+      const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}/trades`);
+      return { data: normalizeTrades(raw), via: 'GeckoTerminal public API' };
+    });
+  }
+
+  /** Pool search — used only to resolve a ticker/symbol to a mint address. */
+  async searchPools(query: string): Promise<ToolOutcome<Pool[]>> {
+    const endpoint = `/api/v2/search/pools?query=${encodeURIComponent(query)}&network=${NETWORK}`;
+    return this.execute(
+      'searchPools',
+      endpoint,
+      { query, network: NETWORK },
+      async () => {
+        const raw = await fetchJson(
+          `${GT_BASE}/search/pools?query=${encodeURIComponent(query)}&network=${NETWORK}`,
+        );
+        return { data: normalizePools(raw), via: 'GeckoTerminal public API' };
+      },
+    );
+  }
+
+  // ------------------------------------------- Analyst-only (feature-flagged)
+
+  /** Top holders list. Analyst plan and above. */
+  async topHolders(address: string): Promise<ToolOutcome<TopHolder[]>> {
+    const gated = this.analystGate<TopHolder[]>('top_holders');
+    if (gated) return gated;
+    const sdk = this.sdk as Coingecko;
+    const endpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/top_holders`;
+    return this.execute(
+      'topHolders',
+      endpoint,
+      { network: NETWORK, address, holders: '25' },
+      async () => {
+        const raw: unknown = await sdk.onchain.networks.tokens.topHolders.get(address, {
+          network: NETWORK,
+          holders: '25',
+        });
+        return { data: normalizeTopHolders(raw), via: this.sdkVia };
+      },
+    );
+  }
+
+  /** Holder-count history (30d). Analyst plan and above. Returns point count + first/last values. */
+  async holdersChart(
+    address: string,
+  ): Promise<ToolOutcome<{ points: number; first: number | null; last: number | null }>> {
+    const gated = this.analystGate<{ points: number; first: number | null; last: number | null }>(
+      'holders_chart',
+    );
+    if (gated) return gated;
+    const sdk = this.sdk as Coingecko;
+    const endpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/holders_chart`;
+    return this.execute(
+      'holdersChart',
+      endpoint,
+      { network: NETWORK, address, days: '30' },
+      async () => {
+        const raw: unknown = await sdk.onchain.networks.tokens.holdersChart.get(address, {
+          network: NETWORK,
+          days: '30',
+        });
+        return { data: normalizeHoldersChart(raw), via: this.sdkVia };
+      },
+    );
+  }
+
+  /** Top traders of the token (Beta upstream). Analyst plan and above. */
+  async topTraders(
+    address: string,
+  ): Promise<ToolOutcome<{ count: number; addresses: string[] }>> {
+    const gated = this.analystGate<{ count: number; addresses: string[] }>('top_traders');
+    if (gated) return gated;
+    const sdk = this.sdk as Coingecko;
+    const endpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/top_traders`;
+    return this.execute(
+      'topTraders',
+      endpoint,
+      { network_id: NETWORK, address },
+      async () => {
+        const raw: unknown = await sdk.onchain.networks.tokens.topTraders.get(address, {
+          network_id: NETWORK,
+        });
+        return { data: normalizeTopTraders(raw), via: this.sdkVia };
+      },
+    );
+  }
+}
+
+// ------------------------------------------------------------ normalizers
+
+function attrs(raw: unknown): Record<string, unknown> {
+  const a = dig(raw, ['data', 'attributes']);
+  return a !== null && typeof a === 'object' ? (a as Record<string, unknown>) : {};
+}
+
+function normalizeCore(raw: unknown, fallbackAddress: string): TokenCore {
+  const a = attrs(raw);
+  const vol = dig(a, ['volume_usd']);
+  return {
+    address: str(a['address']) ?? fallbackAddress,
+    name: str(a['name']) ?? 'Unknown token',
+    symbol: str(a['symbol']) ?? '?',
+    decimals: num(a['decimals']),
+    imageUrl: str(a['image_url']),
+    coinId: str(a['coingecko_coin_id']),
+    priceUsd: num(a['price_usd']),
+    fdvUsd: num(a['fdv_usd']),
+    marketCapUsd: num(a['market_cap_usd']),
+    volume24hUsd: num(dig(vol, ['h24'])),
+    normalizedTotalSupply: num(a['normalized_total_supply']),
+  };
+}
+
+function normalizeInfo(raw: unknown): TokenInfo {
+  const a = attrs(raw);
+  const detailsRaw = a['gt_score_details'];
+  let details: Record<string, number> | null = null;
+  if (detailsRaw !== null && typeof detailsRaw === 'object') {
+    details = {};
+    for (const [k, v] of Object.entries(detailsRaw as Record<string, unknown>)) {
+      const n = num(v);
+      if (n !== null) details[k] = n;
+    }
+  }
+  const holders = dig(a, ['holders']);
+  const dist = dig(holders, ['distribution_percentage']);
+  const websitesRaw = a['websites'];
+  return {
+    gtScore: num(a['gt_score']),
+    gtScoreDetails: details,
+    gtVerified: typeof a['gt_verified'] === 'boolean' ? a['gt_verified'] : null,
+    holderCount: num(dig(holders, ['count'])),
+    holderDistribution:
+      dist !== null && typeof dist === 'object'
+        ? {
+            top10Pct: num(dig(dist, ['top_10'])),
+            pct11to20: num(dig(dist, ['11_20'])),
+            pct21to40: num(dig(dist, ['21_40'])),
+            restPct: num(dig(dist, ['rest'])),
+            lastUpdated: str(dig(holders, ['last_updated'])),
+          }
+        : null,
+    mintAuthority: str(a['mint_authority']),
+    freezeAuthority: str(a['freeze_authority']),
+    isHoneypot: str(a['is_honeypot']),
+    websites: Array.isArray(websitesRaw)
+      ? websitesRaw.filter((w): w is string => typeof w === 'string')
+      : [],
+    twitterHandle: str(a['twitter_handle']),
+    description: str(a['description']),
+  };
+}
+
+function normalizePools(raw: unknown): Pool[] {
+  const list = dig(raw, ['data']);
+  if (!Array.isArray(list)) return [];
+  const pools: Pool[] = [];
+  for (const item of list) {
+    const a = dig(item, ['attributes']);
+    if (a === null || typeof a !== 'object') continue;
+    const rec = a as Record<string, unknown>;
+    const vol = dig(rec, ['volume_usd']);
+    const chg = dig(rec, ['price_change_percentage']);
+    const tx = dig(rec, ['transactions', 'h24']);
+    const relId = (rel: string): string | null => {
+      const id = str(dig(item, ['relationships', rel, 'data', 'id']));
+      if (!id) return null;
+      const prefix = `${NETWORK}_`;
+      return id.startsWith(prefix) ? id.slice(prefix.length) : id;
+    };
+    pools.push({
+      address: str(rec['address']) ?? '',
+      name: str(rec['name']) ?? 'Unknown pair',
+      dexId: str(dig(item, ['relationships', 'dex', 'data', 'id'])),
+      baseTokenAddress: relId('base_token'),
+      quoteTokenAddress: relId('quote_token'),
+      reserveUsd: num(rec['reserve_in_usd']),
+      volume24hUsd: num(dig(vol, ['h24'])),
+      priceChange24hPct: num(dig(chg, ['h24'])),
+      createdAt: str(rec['pool_created_at']),
+      txns24h:
+        tx !== null && typeof tx === 'object'
+          ? {
+              buys: num(dig(tx, ['buys'])),
+              sells: num(dig(tx, ['sells'])),
+              buyers: num(dig(tx, ['buyers'])),
+              sellers: num(dig(tx, ['sellers'])),
+            }
+          : null,
+    });
+  }
+  pools.sort((x, y) => (y.reserveUsd ?? 0) - (x.reserveUsd ?? 0));
+  return pools;
+}
+
+function normalizeOhlcv(raw: unknown): OhlcvDay[] {
+  const list = dig(raw, ['data', 'attributes', 'ohlcv_list']);
+  if (!Array.isArray(list)) return [];
+  const days: OhlcvDay[] = [];
+  for (const row of list) {
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const [ts, open, high, low, close, volume] = row.map((v) => num(v));
+    if (ts == null || close == null) continue;
+    days.push({
+      ts,
+      open: open ?? close,
+      high: high ?? close,
+      low: low ?? close,
+      close,
+      volumeUsd: volume ?? 0,
+    });
+  }
+  days.sort((a, b) => a.ts - b.ts);
+  return days;
+}
+
+function normalizeTrades(raw: unknown): RecentTradesSummary {
+  const list = dig(raw, ['data']);
+  const summary: RecentTradesSummary = {
+    count: 0,
+    buyCount: 0,
+    sellCount: 0,
+    volumeUsd: 0,
+    largestTradeUsd: null,
+  };
+  if (!Array.isArray(list)) return summary;
+  for (const item of list) {
+    const a = dig(item, ['attributes']);
+    if (a === null || typeof a !== 'object') continue;
+    summary.count += 1;
+    const kind = str(dig(a, ['kind']));
+    if (kind === 'buy') summary.buyCount += 1;
+    if (kind === 'sell') summary.sellCount += 1;
+    const vol = num(dig(a, ['volume_in_usd'])) ?? 0;
+    summary.volumeUsd += vol;
+    if (summary.largestTradeUsd === null || vol > summary.largestTradeUsd) {
+      summary.largestTradeUsd = vol;
+    }
+  }
+  return summary;
+}
+
+function normalizeTopHolders(raw: unknown): TopHolder[] {
+  const list = dig(raw, ['data', 'attributes', 'holders']);
+  if (!Array.isArray(list)) return [];
+  const out: TopHolder[] = [];
+  for (const h of list) {
+    if (h === null || typeof h !== 'object') continue;
+    const rec = h as Record<string, unknown>;
+    out.push({
+      address: str(rec['address']) ?? '',
+      label: str(rec['label']),
+      percentage: num(rec['percentage']),
+      amount: str(rec['amount']),
+    });
+  }
+  return out;
+}
+
+function normalizeHoldersChart(raw: unknown): {
+  points: number;
+  first: number | null;
+  last: number | null;
+} {
+  // The endpoint returns [timestamp, holder_count] pairs somewhere under
+  // data.attributes; extract defensively so shape drift degrades to counts.
+  const a = attrs(raw);
+  let series: unknown = null;
+  for (const value of Object.values(a)) {
+    if (Array.isArray(value) && value.length > 0 && Array.isArray(value[0])) {
+      series = value;
+      break;
+    }
+  }
+  if (!Array.isArray(series)) return { points: 0, first: null, last: null };
+  const values: number[] = [];
+  for (const row of series as unknown[]) {
+    if (Array.isArray(row) && row.length >= 2) {
+      const n = num(row[1]);
+      if (n !== null) values.push(n);
+    }
+  }
+  return {
+    points: values.length,
+    first: values.length > 0 ? (values[0] ?? null) : null,
+    last: values.length > 0 ? (values[values.length - 1] ?? null) : null,
+  };
+}
+
+function normalizeTopTraders(raw: unknown): { count: number; addresses: string[] } {
+  const a = attrs(raw);
+  let list: unknown = null;
+  for (const value of Object.values(a)) {
+    if (Array.isArray(value)) {
+      list = value;
+      break;
+    }
+  }
+  if (!Array.isArray(list)) return { count: 0, addresses: [] };
+  const addresses: string[] = [];
+  for (const item of list.slice(0, 10)) {
+    if (item !== null && typeof item === 'object') {
+      const addr =
+        str(dig(item, ['address'])) ?? str(dig(item, ['wallet_address']));
+      if (addr) addresses.push(addr);
+    }
+  }
+  return { count: list.length, addresses };
+}
