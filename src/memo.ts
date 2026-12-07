@@ -215,16 +215,22 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
       }
       lines.push('');
       lines.push(`_Top holders: [${an.topHoldersCallId ?? '—'}] (see Sources)._`);
+    } else {
+      lines.push('- _Top-holder list (Analyst) was requested but returned no data in this run (see Sources)._');
     }
     if (an.holdersChart && an.holdersChart.points > 0) {
       lines.push(
         `- **Holder count, 30d (Analyst):** ${cite(an.holdersChartCallId, `${fmtInt(an.holdersChart.first)} → ${fmtInt(an.holdersChart.last)}`)} over ${an.holdersChart.points} points.`,
       );
+    } else {
+      lines.push('- _Holder-count history (Analyst) was requested but returned no data in this run (see Sources)._');
     }
     if (an.topTraders) {
       lines.push(
         `- **Top traders tracked (Analyst, Beta):** ${cite(an.topTradersCallId, String(an.topTraders.count))}.`,
       );
+    } else {
+      lines.push('- _Top-trader detail (Analyst, Beta) was requested but returned no data in this run (see Sources)._');
     }
   } else {
     lines.push('- _Analyst-plan calls were attempted but returned no usable data (see Sources)._');
