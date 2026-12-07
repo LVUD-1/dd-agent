@@ -55,6 +55,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  if (registry.keyRejected) {
+    console.error(
+      '[dd-agent] WARNING: the configured COINGECKO_API_KEY was rejected by CoinGecko (HTTP 401). ' +
+        'This run was served by the GeckoTerminal public API fallback; Analyst-only sections are unavailable. ' +
+        'Check the key value in .env.',
+    );
+  }
+
   if (!facts.core) {
     console.error('[dd-agent] Core market data could not be fetched. Recorded calls:');
     for (const call of registry.calls) {

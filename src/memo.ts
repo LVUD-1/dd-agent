@@ -196,8 +196,10 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
   const an = facts.analyst;
   if (an.status === 'needs-key') {
     lines.push(
-      `- _Top-holder list, holder-count history and top-trader detail require a CoinGecko ` +
-        `Analyst-plan key and were not fetched in this run (feature-flagged; see README)._`,
+      `- _Top-holder list, holder-count history and top-trader detail require a working CoinGecko ` +
+        `Analyst-plan key and were not fetched in this run (feature-flagged; see README).` +
+        (an.note ? ` Reason: ${an.note}` : '') +
+        `_`,
     );
   } else if (an.status === 'ok') {
     if (an.topHolders && an.topHolders.length > 0) {

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DD Agent — Solana Token Due Diligence</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>DD Agent</h1>
+  <p class="tagline">
+    Due diligence on any Solana token. Paste a mint address or a ticker —
+    every figure in the memo cites the CoinGecko API call behind it.
+  </p>
+  <form id="dd-form">
+    <input id="dd-query" type="text" autocomplete="off" spellcheck="false"
+      placeholder="Mint address or ticker, e.g. BONK">
+    <button type="submit" id="dd-run">Run due diligence</button>
+  </form>
+  <p id="dd-status" role="status"></p>
+</header>
+
+<main id="dd-main" hidden>
+  <section id="dd-memo" aria-label="Due-diligence memo"></section>
+  <aside id="dd-sources" aria-label="Sources">
+    <h2>Sources — the calls behind every figure</h2>
+    <ol id="dd-call-list"></ol>
+  </aside>
+</main>
+
+<footer>
+  <p>Data by CoinGecko API. The risk readout is DD Agent's own deterministic
+  computation over that data (rules published in <code>src/score.ts</code>),
+  not a CoinGecko field. Research tooling, not financial advice.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

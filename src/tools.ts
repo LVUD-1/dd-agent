@@ -11,6 +11,9 @@
  *     Apache-2.0) — used when COINGECKO_API_KEY is set (Pro/Analyst or Demo).
  *  2. GeckoTerminal public API (no key) — the same onchain dataset that
  *     backs CoinGecko's /onchain/* endpoints, at public rate limits.
+ *     Also the automatic fallback when a configured key is rejected
+ *     (HTTP 401): the run degrades to the public dataset instead of dying,
+ *     and every affected source line says so.
  *
  * Analyst-only tools (top_holders, holders_chart, top_traders) are
  * feature-flagged: without a key they return an explicit "unavailable"
@@ -60,6 +63,9 @@ export interface ToolOutcome<T> {
 interface Executed<T> {
   data: T;
   via: string;
+  /** The endpoint that actually served the data, when it differs from the
+   * endpoint recorded up front (auth-failure fallback to the public API). */
+  endpoint?: string;
 }
 
 function errorStatus(err: unknown): number | null {
@@ -78,6 +84,12 @@ export class ToolRegistry {
   private seq = 0;
   private readonly sdk: Coingecko | null;
   private readonly cfg: AppConfig;
+  /** Set the first time the configured key is rejected with HTTP 401. Once
+   * set, dual-transport tools fall back to the public API and Analyst-only
+   * tools report themselves unavailable — a bad key must never kill a run
+   * (the product is built to never hard-depend on the key). */
+  private keyRejectedFlag = false;
+  private keyRejectionNote: string | null = null;
 
   constructor(cfg: AppConfig) {
     this.cfg = cfg;
@@ -90,6 +102,60 @@ export class ToolRegistry {
 
   get hasKey(): boolean {
     return this.sdk !== null;
+  }
+
+  /** True once the configured key has been rejected (HTTP 401) by CoinGecko. */
+  get keyRejected(): boolean {
+    return this.keyRejectedFlag;
+  }
+
+  private markKeyRejected(err: unknown): void {
+    if (!this.keyRejectedFlag) {
+      this.keyRejectedFlag = true;
+      this.keyRejectionNote =
+        `the configured COINGECKO_API_KEY was rejected by CoinGecko ` +
+        `(HTTP 401 — ${errorNote(err)})`;
+    }
+  }
+
+  /**
+   * Run a dual-transport fetch: official SDK when a key is configured, with
+   * an automatic fallback to the GeckoTerminal public API when the key is
+   * rejected (HTTP 401). The returned `via` states plainly which transport
+   * served the data, so the memo's Sources stay an honest audit trail.
+   */
+  private async sdkOrPublic<T>(
+    sdkEndpoint: string,
+    publicEndpoint: string,
+    sdkFn: () => Promise<T>,
+    publicFn: () => Promise<T>,
+  ): Promise<Executed<T>> {
+    if (this.sdk && !this.keyRejectedFlag) {
+      try {
+        return { data: await sdkFn(), via: this.sdkVia, endpoint: sdkEndpoint };
+      } catch (err) {
+        if (errorStatus(err) !== 401) throw err;
+        this.markKeyRejected(err);
+        // fall through to the public transport
+      }
+    }
+    try {
+      const data = await publicFn();
+      return {
+        data,
+        via: this.keyRejectedFlag
+          ? 'GeckoTerminal public API (fallback — configured CoinGecko key rejected, HTTP 401)'
+          : 'GeckoTerminal public API',
+        endpoint: publicEndpoint,
+      };
+    } catch (err) {
+      // Tag the error with the endpoint that actually failed so the recorded
+      // call names the public endpoint, not the SDK one that was skipped.
+      if (err !== null && typeof err === 'object') {
+        (err as { attemptedEndpoint?: string }).attemptedEndpoint = publicEndpoint;
+      }
+      throw err;
+    }
   }
 
   /** Human label for the keyed transport, for citation records. */
@@ -107,12 +173,12 @@ export class ToolRegistry {
   ): Promise<ToolOutcome<T>> {
     const fetchedAt = new Date().toISOString();
     try {
-      const { data, via } = await body();
+      const executed = await body();
       const call: CallRecord = {
         id: `c${++this.seq}`,
         tool,
-        via,
-        endpoint,
+        via: executed.via,
+        endpoint: executed.endpoint ?? endpoint,
         params,
         fetchedAt,
         ok: true,
@@ -120,13 +186,26 @@ export class ToolRegistry {
         note: null,
       };
       this.calls.push(call);
-      return { data, call, unavailable: null };
+      return { data: executed.data, call, unavailable: null };
     } catch (err) {
+      if (this.sdk && errorStatus(err) === 401) this.markKeyRejected(err);
+      const attemptedEndpoint = (err as { attemptedEndpoint?: unknown } | null)
+        ?.attemptedEndpoint;
       const call: CallRecord = {
         id: `c${++this.seq}`,
         tool,
-        via: this.sdk ? this.sdkVia : 'GeckoTerminal public API',
-        endpoint,
+        // Raw-fetch failures (HttpError) come from the public transport;
+        // anything else while a key is configured came from the SDK.
+        via:
+          err instanceof HttpError
+            ? this.keyRejectedFlag
+              ? 'GeckoTerminal public API (fallback — configured CoinGecko key rejected, HTTP 401)'
+              : 'GeckoTerminal public API'
+            : this.sdk
+              ? this.sdkVia
+              : 'GeckoTerminal public API',
+        endpoint:
+          typeof attemptedEndpoint === 'string' ? attemptedEndpoint : endpoint,
         params,
         fetchedAt,
         ok: false,
@@ -139,7 +218,17 @@ export class ToolRegistry {
   }
 
   private analystGate<T>(tool: string): ToolOutcome<T> | null {
-    if (this.sdk) return null;
+    if (this.sdk && !this.keyRejectedFlag) return null;
+    if (this.sdk && this.keyRejectedFlag) {
+      return {
+        data: null,
+        call: null,
+        unavailable:
+          `${tool} requires a working CoinGecko Analyst-plan API key; ` +
+          `${this.keyRejectionNote ?? 'the configured key was rejected'}, ` +
+          'so this section was not fetched.',
+      };
+    }
     return {
       data: null,
       call: null,
@@ -153,64 +242,98 @@ export class ToolRegistry {
 
   /** Token identity + headline market data by contract address. */
   async tokenCore(address: string): Promise<ToolOutcome<TokenCore>> {
-    const endpoint = this.sdk
-      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}`
-      : `/api/v2/networks/${NETWORK}/tokens/${address}`;
-    return this.execute('tokenCore', endpoint, { network: NETWORK, address }, async () => {
-      if (this.sdk) {
-        const raw: unknown = await this.sdk.onchain.networks.tokens.getAddress(address, {
-          network: NETWORK,
-        });
-        return { data: normalizeCore(raw, address), via: this.sdkVia };
-      }
-      const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}`);
-      return { data: normalizeCore(raw, address), via: 'GeckoTerminal public API' };
-    });
+    const sdkEndpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}`;
+    const publicEndpoint = `/api/v2/networks/${NETWORK}/tokens/${address}`;
+    return this.execute(
+      'tokenCore',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      { network: NETWORK, address },
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).onchain.networks.tokens.getAddress(
+              address,
+              { network: NETWORK },
+            );
+            return normalizeCore(raw, address);
+          },
+          async () => {
+            const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}`);
+            return normalizeCore(raw, address);
+          },
+        );
+        return { data, via, endpoint };
+      },
+    );
   }
 
   /** Token info: GT Score, mint/freeze authority, holder distribution. */
   async tokenInfo(address: string): Promise<ToolOutcome<TokenInfo>> {
-    const endpoint = this.sdk
-      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/info`
-      : `/api/v2/networks/${NETWORK}/tokens/${address}/info`;
-    return this.execute('tokenInfo', endpoint, { network: NETWORK, address }, async () => {
-      if (this.sdk) {
-        const raw: unknown = await this.sdk.onchain.networks.tokens.info.get(address, {
-          network: NETWORK,
-        });
-        return { data: normalizeInfo(raw), via: this.sdkVia };
-      }
-      const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}/info`);
-      return { data: normalizeInfo(raw), via: 'GeckoTerminal public API' };
-    });
+    const sdkEndpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/info`;
+    const publicEndpoint = `/api/v2/networks/${NETWORK}/tokens/${address}/info`;
+    return this.execute(
+      'tokenInfo',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      { network: NETWORK, address },
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).onchain.networks.tokens.info.get(
+              address,
+              { network: NETWORK },
+            );
+            return normalizeInfo(raw);
+          },
+          async () => {
+            const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}/info`);
+            return normalizeInfo(raw);
+          },
+        );
+        return { data, via, endpoint };
+      },
+    );
   }
 
   /** Pools for the token (top pools by reserve), with DEX + pair names. */
   async tokenPools(address: string): Promise<ToolOutcome<Pool[]>> {
-    const endpoint = this.sdk
-      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/pools`
-      : `/api/v2/networks/${NETWORK}/tokens/${address}/pools`;
+    const sdkEndpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/pools`;
+    const publicEndpoint = `/api/v2/networks/${NETWORK}/tokens/${address}/pools`;
     const params = { network: NETWORK, address, include: 'base_token,quote_token,dex' };
-    return this.execute('tokenPools', endpoint, params, async () => {
-      if (this.sdk) {
-        const raw: unknown = await this.sdk.onchain.networks.tokens.pools.get(address, {
-          network: NETWORK,
-          include: 'base_token,quote_token,dex',
-        });
-        return { data: normalizePools(raw), via: this.sdkVia };
-      }
-      const raw = await fetchJson(
-        `${GT_BASE}/networks/${NETWORK}/tokens/${address}/pools?include=base_token,quote_token,dex`,
-      );
-      return { data: normalizePools(raw), via: 'GeckoTerminal public API' };
-    });
+    return this.execute(
+      'tokenPools',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      params,
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).onchain.networks.tokens.pools.get(
+              address,
+              { network: NETWORK, include: 'base_token,quote_token,dex' },
+            );
+            return normalizePools(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${GT_BASE}/networks/${NETWORK}/tokens/${address}/pools?include=base_token,quote_token,dex`,
+            );
+            return normalizePools(raw);
+          },
+        );
+        return { data, via, endpoint };
+      },
+    );
   }
 
   /** Daily OHLCV for one pool — the DEX price-history series. */
   async poolOhlcv(poolAddress: string, days = 30): Promise<ToolOutcome<OhlcvDay[]>> {
-    const endpoint = this.sdk
-      ? `/api/v3/onchain/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day`
-      : `/api/v2/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day`;
+    const sdkEndpoint = `/api/v3/onchain/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day`;
+    const publicEndpoint = `/api/v2/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day`;
     const params = {
       network: NETWORK,
       pool_address: poolAddress,
@@ -218,39 +341,65 @@ export class ToolRegistry {
       limit: String(days),
       currency: 'usd',
     };
-    return this.execute('poolOhlcv', endpoint, params, async () => {
-      if (this.sdk) {
-        const raw: unknown = await this.sdk.onchain.networks.pools.ohlcv.getTimeframe('day', {
-          network: NETWORK,
-          pool_address: poolAddress,
-          aggregate: '1',
-          limit: days,
-          currency: 'usd',
-        });
-        return { data: normalizeOhlcv(raw), via: this.sdkVia };
-      }
-      const raw = await fetchJson(
-        `${GT_BASE}/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day?aggregate=1&limit=${days}&currency=usd`,
-      );
-      return { data: normalizeOhlcv(raw), via: 'GeckoTerminal public API' };
-    });
+    return this.execute(
+      'poolOhlcv',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      params,
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (
+              this.sdk as Coingecko
+            ).onchain.networks.pools.ohlcv.getTimeframe('day', {
+              network: NETWORK,
+              pool_address: poolAddress,
+              aggregate: '1',
+              limit: days,
+              currency: 'usd',
+            });
+            return normalizeOhlcv(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${GT_BASE}/networks/${NETWORK}/pools/${poolAddress}/ohlcv/day?aggregate=1&limit=${days}&currency=usd`,
+            );
+            return normalizeOhlcv(raw);
+          },
+        );
+        return { data, via, endpoint };
+      },
+    );
   }
 
   /** Recent trades summary for the token (best effort; paid-tier on CoinGecko). */
   async tokenTrades(address: string): Promise<ToolOutcome<RecentTradesSummary>> {
-    const endpoint = this.sdk
-      ? `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/trades`
-      : `/api/v2/networks/${NETWORK}/tokens/${address}/trades`;
-    return this.execute('tokenTrades', endpoint, { network: NETWORK, address }, async () => {
-      if (this.sdk) {
-        const raw: unknown = await this.sdk.onchain.networks.tokens.trades.get(address, {
-          network: NETWORK,
-        });
-        return { data: normalizeTrades(raw), via: this.sdkVia };
-      }
-      const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}/trades`);
-      return { data: normalizeTrades(raw), via: 'GeckoTerminal public API' };
-    });
+    const sdkEndpoint = `/api/v3/onchain/networks/${NETWORK}/tokens/${address}/trades`;
+    const publicEndpoint = `/api/v2/networks/${NETWORK}/tokens/${address}/trades`;
+    return this.execute(
+      'tokenTrades',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      { network: NETWORK, address },
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).onchain.networks.tokens.trades.get(
+              address,
+              { network: NETWORK },
+            );
+            return normalizeTrades(raw);
+          },
+          async () => {
+            const raw = await fetchJson(`${GT_BASE}/networks/${NETWORK}/tokens/${address}/trades`);
+            return normalizeTrades(raw);
+          },
+        );
+        return { data, via, endpoint };
+      },
+    );
   }
 
   /** Pool search — used only to resolve a ticker/symbol to a mint address. */
