@@ -10,29 +10,43 @@
  * figures and the score are identical in both.
  */
 import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.ts';
 import { gatherFacts } from './gather.ts';
 import { parseLang, type Lang } from './i18n.ts';
 import { renderMemo } from './memo.ts';
 import { scoreToken } from './score.ts';
 import { ToolRegistry } from './tools.ts';
+import {
+  loadStore,
+  renderWatchReport,
+  runWatchChecks,
+  saveStore,
+} from './watchlist.ts';
 
 const USAGE =
-  'Usage: npm run dd -- <mint-address-or-ticker> [--out memo.md] [--json facts.json] [--lang en|zh]';
+  'Usage: npm run dd -- <mint-address-or-ticker> [--out memo.md] [--json facts.json] [--lang en|zh]\n' +
+  '       npm run dd -- --watch [--lang en|zh]   (run watchlist checks once and print what changed)';
+
+const APP_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 function parseArgs(argv: string[]): {
   query: string;
   out: string | null;
   json: string | null;
   lang: Lang;
+  watch: boolean;
 } {
   const positional: string[] = [];
   let out: string | null = null;
   let json: string | null = null;
   let lang: Lang = 'en';
+  let watch = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string;
-    if (arg === '--out') out = argv[++i] ?? null;
+    if (arg === '--watch') watch = true;
+    else if (arg === '--out') out = argv[++i] ?? null;
     else if (arg === '--json') json = argv[++i] ?? null;
     else if (arg === '--lang') {
       const value = argv[++i];
@@ -47,15 +61,33 @@ function parseArgs(argv: string[]): {
     } else positional.push(arg);
   }
   const query = positional[0];
-  if (!query) {
+  if (!query && !watch) {
     console.error(USAGE);
     process.exit(2);
   }
-  return { query, out, json, lang };
+  return { query: query ?? '', out, json, lang, watch };
+}
+
+async function runWatchMode(lang: Lang): Promise<void> {
+  const cfg = loadConfig();
+  console.error(
+    cfg.apiKey
+      ? `[dd-agent] Watchlist check (tier: ${cfg.keyTier}).`
+      : '[dd-agent] Watchlist check — no COINGECKO_API_KEY set; public fallback in use.',
+  );
+  const storePath = join(APP_ROOT, 'data', 'watchlist.json');
+  const store = loadStore(storePath);
+  const rows = await runWatchChecks(store, cfg);
+  saveStore(store, storePath);
+  console.log(renderWatchReport(rows, lang));
 }
 
 async function main(): Promise<void> {
-  const { query, out, json, lang } = parseArgs(process.argv.slice(2));
+  const { query, out, json, lang, watch } = parseArgs(process.argv.slice(2));
+  if (watch) {
+    await runWatchMode(lang);
+    return;
+  }
   const cfg = loadConfig();
   const registry = new ToolRegistry(cfg);
   console.error(

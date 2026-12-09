@@ -38,9 +38,22 @@ npm run dd -- DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 --out memo.md
 npm run dd -- BONK                 # ticker resolution (ambiguity is disclosed)
 npm run dd -- <address> --json facts.json   # also dump the cited facts + score
 npm run dd -- BONK --lang zh       # memo in Simplified Chinese (figures/score identical)
-npm test                           # 7 tests: scorer rules + mocked-fetch pipeline (no network)
+npm run dd -- --watch              # watchlist: run one check pass, print what changed
+npm test                           # 27 tests: scorer, pipeline, watchlist, wallet, radar, i18n, summary (no network)
 npm run typecheck
 ```
+
+**Modes.** Token DD is the core. The web UI adds three more surfaces,
+all driven by the same cited pipeline: **Wallet DD** （查钱包 mode
+switch — a wallet address gets its own cited memo: balances with USD
+values, holdings concentration, and a PnL section that states plainly
+when the plan does not serve PnL data); **Watchlist** （自选监控 —
+add mint addresses, run checks, and see what changed since the
+previous check: score delta, top-10 holder-share delta, authority
+flips; `npm run dd -- --watch` is the scheduler-friendly CLI form);
+and the **New-token radar** （新币雷达 — the newest Solana pools,
+screened by the same ten rules and ranked, cached 30 minutes and
+labelled with its fetch time and discovery source).
 
 **Language.** The web UI has an EN / 中文 toggle (English stays the
 default; the choice is remembered per browser), and the CLI accepts
@@ -152,12 +165,25 @@ src/
               incl. market_chart history and category comparables.
   score.ts    The ten deterministic risk rules.
   memo.ts     Template memo composer: figures + [cN] citations + Sources.
+  summary.ts  Plain-language summary （人话解读）: rule-generated EN/ZH
+              sentences from the same cited facts — no LLM.
+  wallet.ts   Wallet due diligence: onchain wallet balances + PnL
+              endpoints → cited wallet memo (PnL stated unavailable
+              when the plan does not serve it — never fabricated).
+  watchlist.ts  Watchlist monitoring （自选监控）: JSON store, per-token
+              check history, what-changed diffs (score / top-10 share /
+              authority flips); CLI --watch runs one pass for schedulers.
+  radar.ts    New-token radar （新币雷达）: megafilter discovery with a
+              new-pools fallback (source disclosed), the standard
+              pipeline screens ≤10 candidates, 30-min server cache.
   server.ts   Web server: serves web/, holds the key server-side,
-              POST /api/dd → memo + readout + call log + history series.
-  cli.ts      Command-line entry point.
+              POST /api/dd → memo + readout + call log + history series;
+              POST /api/wallet; GET/POST /api/watchlist*; GET /api/radar.
+  cli.ts      Command-line entry point (token DD + --watch mode).
 web/          Static UI (no framework): input, memo render, hand-drawn
               SVG price chart, clickable citation chips that highlight
-              the matching Sources entry.
+              the matching Sources entry; mode switch （查币/查钱包）,
+              watchlist and radar panels (panels.js).
 examples/     Real generated memos (live data, dated in the files).
 docs/         Screenshots used below.
 test/         Scorer tests + mocked-fetch pipeline tests (no network).
@@ -211,6 +237,14 @@ was built inside the 1–15 Dec 2026 window (commit history is the record):
   SVG price chart in the web UI; mocked-fetch pipeline tests (happy
   path, Analyst degradation, key-rejected fallback); README finalized;
   screenshots.
+- **Dec 9 (full upgrade):** watchlist monitoring with what-changed
+  diffs and a scheduler-friendly `cli --watch` mode; wallet due
+  diligence as a second mode (web mode switch 查币/查钱包）; the
+  new-token radar (megafilter discovery, new-pools fallback, 30-min
+  cache); a deterministic plain-language summary （人话解读） at the
+  top of every memo; and a full Simplified Chinese UI + memo
+  (EN default). Live-verified end to end; BONK still scores 80/100 —
+  the deterministic rules did not change.
 
 **Inspiration, not a reskin:** the citation architecture (every figure
 traceable to a recorded API call) was inspired by the official Long Tail

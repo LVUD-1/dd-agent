@@ -21,10 +21,23 @@ import { loadConfig } from './config.ts';
 import { gatherFacts, type GatheredFacts } from './gather.ts';
 import { apiError, parseLang, type Lang } from './i18n.ts';
 import { renderMemo } from './memo.ts';
+import { getRadar } from './radar.ts';
 import { scoreToken } from './score.ts';
 import { ToolRegistry } from './tools.ts';
+import {
+  addToWatchlist,
+  computeChanges,
+  loadStore,
+  removeFromWatchlist,
+  runWatchChecks,
+  saveStore,
+  type WatchRow,
+} from './watchlist.ts';
+import { gatherWallet, renderWalletMemo } from './wallet.ts';
 
 const WEB_DIR = fileURLToPath(new URL('../web/', import.meta.url));
+const APP_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const WATCHLIST_PATH = join(APP_ROOT, 'data', 'watchlist.json');
 const PORT = Number(process.env['PORT'] ?? 8787);
 
 const MIME: Record<string, string> = {
@@ -173,6 +186,118 @@ function sendRun(
   });
 }
 
+// ------------------------------------------------------------- wallet DD
+async function handleWallet(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let address = '';
+  let lang: Lang = 'en';
+  try {
+    const parsed = JSON.parse(await readBody(req)) as {
+      address?: unknown;
+      lang?: unknown;
+    };
+    address = typeof parsed.address === 'string' ? parsed.address.trim() : '';
+    lang = parseLang(parsed.lang);
+  } catch {
+    sendJson(res, 400, { error: apiError(lang, 'badJson') });
+    return;
+  }
+  if (!address) {
+    sendJson(res, 400, { error: apiError(lang, 'queryRequired') });
+    return;
+  }
+  try {
+    const registry = new ToolRegistry(loadConfig());
+    const facts = await gatherWallet(registry, address);
+    sendJson(res, 200, {
+      memo: renderWalletMemo(facts, lang),
+      calls: facts.calls,
+      keyRejected: registry.keyRejected,
+      lang,
+    });
+  } catch (err) {
+    sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+// ------------------------------------------------------------- watchlist
+/** The last completed check per entry, reconstructed from stored history
+ * (no API calls) so the panel can show the table before a fresh run. */
+function storedRows(): WatchRow[] {
+  const store = loadStore(WATCHLIST_PATH);
+  return store.entries.map((entry) => {
+    const latest = entry.checks[entry.checks.length - 1] ?? null;
+    const previous = entry.checks[entry.checks.length - 2] ?? null;
+    return {
+      entry,
+      latest,
+      previous,
+      changes: latest ? computeChanges(previous, latest) : null,
+      error: null,
+    };
+  });
+}
+
+function sendWatchlistState(res: ServerResponse): void {
+  const store = loadStore(WATCHLIST_PATH);
+  sendJson(res, 200, { entries: store.entries, lastResults: storedRows() });
+}
+
+async function handleWatchlistMutate(
+  req: IncomingMessage,
+  res: ServerResponse,
+  action: 'add' | 'remove',
+): Promise<void> {
+  let address = '';
+  try {
+    const parsed = JSON.parse(await readBody(req)) as { address?: unknown };
+    address = typeof parsed.address === 'string' ? parsed.address.trim() : '';
+  } catch {
+    sendJson(res, 400, { error: 'Request body must be JSON: { "address": "..." }' });
+    return;
+  }
+  if (!address) {
+    sendJson(res, 400, { error: 'Field "address" is required.' });
+    return;
+  }
+  try {
+    const store = loadStore(WATCHLIST_PATH);
+    if (action === 'add') await addToWatchlist(store, loadConfig(), address);
+    else removeFromWatchlist(store, address);
+    saveStore(store, WATCHLIST_PATH);
+    sendWatchlistState(res);
+  } catch (err) {
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleWatchlistRun(res: ServerResponse): Promise<void> {
+  try {
+    const store = loadStore(WATCHLIST_PATH);
+    const results = await runWatchChecks(store, loadConfig());
+    saveStore(store, WATCHLIST_PATH);
+    sendJson(res, 200, {
+      results,
+      checkedAt: results.find((r) => r.latest)?.latest?.checkedAt ?? new Date().toISOString(),
+      entries: store.entries,
+    });
+  } catch (err) {
+    sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+// ------------------------------------------------------------- radar
+async function handleRadar(url: URL, res: ServerResponse): Promise<void> {
+  try {
+    const { result, cached } = await getRadar(loadConfig(), {
+      force: url.searchParams.get('force') === '1',
+      cachePath: join(APP_ROOT, 'data', 'radar-cache.json'),
+    });
+    sendJson(res, 200, { result, cached });
+  } catch (err) {
+    sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 async function handleStatic(pathname: string, res: ServerResponse): Promise<void> {
   const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const filePath = normalize(join(WEB_DIR, rel));
@@ -197,6 +322,30 @@ const server = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (req.method === 'POST' && url.pathname === '/api/dd') {
     void handleDd(req, res);
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/wallet') {
+    void handleWallet(req, res);
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/watchlist') {
+    sendWatchlistState(res);
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/watchlist/add') {
+    void handleWatchlistMutate(req, res, 'add');
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/watchlist/remove') {
+    void handleWatchlistMutate(req, res, 'remove');
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/watchlist/run') {
+    void handleWatchlistRun(res);
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/radar') {
+    void handleRadar(url, res);
     return;
   }
   if (req.method === 'GET') {

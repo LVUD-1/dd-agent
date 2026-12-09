@@ -80,3 +80,38 @@ main[hidden] { display: none; }
 #dd-call-list li.highlight { background: var(--hl); }
 .call-meta { color: var(--muted); }
 footer { margin-top: 40px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
+
+/* ---- upgrade panels: mode switch, wallet form, watchlist, radar ---- */
+.mode-row { margin: 0 0 12px; }
+#wallet-form { display: flex; gap: 8px; max-width: 640px; }
+#wallet-form[hidden] { display: none; }
+#wallet-query {
+  flex: 1; padding: 10px 12px; font-size: 15px;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+#wallet-run {
+  padding: 10px 16px; font-size: 15px; border: 0; border-radius: 8px;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+#dd-panels { display: grid; grid-template-columns: 1fr; gap: 24px; margin-top: 32px; }
+.panel { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+.panel h2 { font-size: 15px; margin: 0 0 10px; }
+.panel-meta { color: var(--muted); font-size: 12.5px; }
+.panel table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13.5px; }
+.panel th, .panel td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; }
+.panel button {
+  padding: 6px 12px; font-size: 13.5px; border: 1px solid var(--line);
+  border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer;
+}
+.panel button:hover { border-color: var(--accent); color: var(--accent); }
+#watch-add-form { display: flex; gap: 8px; max-width: 640px; }
+#watch-add-input {
+  flex: 1; padding: 8px 10px; font-size: 14px;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+#watch-list { list-style: none; margin: 10px 0; padding: 0; font-size: 13.5px; }
+#watch-list li { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+#watch-list code { background: #f0f1f6; padding: 0 4px; border-radius: 4px; overflow-wrap: anywhere; }
+#watch-status, #radar-status { color: var(--muted); min-height: 1.2em; font-size: 13.5px; }
+.change-up { color: #b3261e; }
+.change-down { color: #137333; }

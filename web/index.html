@@ -24,6 +24,17 @@
       placeholder="Mint address or ticker, e.g. BONK">
     <button type="submit" id="dd-run">Run due diligence</button>
   </form>
+  <div class="mode-row">
+    <div class="lang-toggle mode-toggle" role="group" aria-label="Mode / 模式">
+      <button type="button" id="mode-token" class="active">Token DD · 查币</button>
+      <button type="button" id="mode-wallet">Wallet DD · 查钱包</button>
+    </div>
+  </div>
+  <form id="wallet-form" hidden>
+    <input id="wallet-query" type="text" autocomplete="off" spellcheck="false"
+      placeholder="Wallet address, e.g. GJLK…">
+    <button type="submit" id="wallet-run">Run wallet due diligence</button>
+  </form>
   <p id="dd-status" role="status"></p>
 </header>
 
@@ -39,6 +50,32 @@
   </aside>
 </main>
 
+<section id="dd-panels">
+  <div class="panel" id="watch-panel">
+    <h2 id="watch-title">Watchlist — what changed since the last check</h2>
+    <form id="watch-add-form">
+      <input id="watch-add-input" type="text" autocomplete="off" spellcheck="false"
+        placeholder="Mint address to watch">
+      <button type="submit" id="watch-add-btn">Add</button>
+      <button type="button" id="watch-run-btn">Run checks</button>
+    </form>
+    <p id="watch-status" role="status"></p>
+    <ul id="watch-list"></ul>
+    <div id="watch-results"></div>
+  </div>
+
+  <div class="panel" id="radar-panel">
+    <h2 id="radar-title">New-token radar — newest Solana pools, screened by the same rules</h2>
+    <p>
+      <button type="button" id="radar-load-btn">Load radar</button>
+      <button type="button" id="radar-refresh-btn">Refresh</button>
+      <span id="radar-meta" class="panel-meta"></span>
+    </p>
+    <p id="radar-status" role="status"></p>
+    <div id="radar-results"></div>
+  </div>
+</section>
+
 <footer>
   <p id="dd-footer-note">Data by CoinGecko API. The risk readout is DD Agent's own deterministic
   computation over that data (rules published in <code>src/score.ts</code>),
@@ -46,5 +83,6 @@
 </footer>
 
 <script src="app.js"></script>
+<script src="panels.js"></script>
 </body>
 </html>
