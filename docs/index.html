@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DD Agent — Solana Token Due Diligence (Replay)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="header-row">
+    <h1>DD Agent</h1>
+    <div class="lang-toggle" role="group" aria-label="Language / 语言">
+      <button type="button" id="lang-en" class="active">EN</button>
+      <button type="button" id="lang-zh">中文</button>
+    </div>
+  </div>
+  <p class="tagline" id="dd-tagline">
+    Due diligence on any Solana token. Paste a mint address or a ticker —
+    every figure in the memo cites the CoinGecko API call behind it.
+  </p>
+  <div class="replay-notice" id="replay-notice">
+    Replay mode — recorded from live CoinGecko data on 2026-12-09.
+    The full live version runs from this repo (see README).
+  </div>
+  <nav id="case-picker" aria-label="Recorded cases / 录制案例"></nav>
+  <p id="case-desc"></p>
+  <p id="dd-status" role="status"></p>
+</header>
+
+<main id="dd-main" hidden>
+  <section id="dd-chart-wrap" hidden aria-label="Price history chart">
+    <h2><span id="dd-chart-title">Price history (30d)</span> <span id="dd-chart-source" class="chart-source"></span></h2>
+    <div id="dd-chart"></div>
+  </section>
+  <section id="dd-memo" aria-label="Due-diligence memo"></section>
+  <aside id="dd-sources" aria-label="Sources">
+    <h2 id="dd-sources-title">Sources — the calls behind every figure</h2>
+    <ol id="dd-call-list"></ol>
+  </aside>
+</main>
+
+<section id="radar-view" hidden>
+  <div class="panel" id="radar-panel">
+    <h2 id="radar-title">New-token radar — newest Solana pools, screened by the same rules</h2>
+    <p><span id="radar-meta" class="panel-meta"></span></p>
+    <div id="radar-results"></div>
+  </div>
+</section>
+
+<footer>
+  <p id="dd-footer-note">Data by CoinGecko API. The risk readout is DD Agent's own deterministic
+  computation over that data (rules published in <code>src/score.ts</code>),
+  not a CoinGecko field. Research tooling, not financial advice.</p>
+</footer>
+
+<script src="replay.js"></script>
+</body>
+</html>

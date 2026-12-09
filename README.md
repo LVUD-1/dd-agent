@@ -9,6 +9,22 @@ Built for the **Superteam Earn "Long Tail" hackathon — AI Agents track with
 CoinGecko data** (build window 1–15 Dec 2026; this project was built from
 scratch during the window — see "What was built during the hackathon").
 
+## Demo
+
+**Replay demo (GitHub Pages): https://lvud-1.github.io/dd-agent/**
+
+A static **replay build**: real runs recorded from the live CoinGecko API
+on **2026-12-09** — BONK (80/100), dogwifhat (90/100), Jupiter (90/100),
+a minutes-old radar find scoring 15/100, a wallet-DD run on BONK's
+largest holder, and that night's new-token radar — each token in English
+and 中文， rendered by the same UI from the recorded responses (kept in
+`replay-data/`, served from `docs/replay-data/`). It makes **no live API
+calls**: pick a case and the cited memo, price chart, citation chips,
+wallet view and radar table all render from the recordings. The
+**watchlist is live-version only** (it needs the server backend to run
+fresh checks), so it is not part of the replay build. To run the full
+live version yourself, see Setup below.
+
 ## Why
 
 A trader about to buy a long-tail Solana token currently DYORs across five
@@ -185,7 +201,11 @@ web/          Static UI (no framework): input, memo render, hand-drawn
               the matching Sources entry; mode switch （查币/查钱包）,
               watchlist and radar panels (panels.js).
 examples/     Real generated memos (live data, dated in the files).
-docs/         Screenshots used below.
+replay-data/  Recorded live API responses (2026-12-09) behind the
+              GitHub Pages replay demo — full /api/dd, /api/wallet and
+              /api/radar payloads, EN + ZH renders of the same facts.
+docs/         Screenshots used below, plus the static replay build
+              (index.html + replay.js) that GitHub Pages serves.
 test/         Scorer tests + mocked-fetch pipeline tests (no network).
 ```
 
@@ -245,6 +265,13 @@ was built inside the 1–15 Dec 2026 window (commit history is the record):
   top of every memo; and a full Simplified Chinese UI + memo
   (EN default). Live-verified end to end; BONK still scores 80/100 —
   the deterministic rules did not change.
+- **Dec 9 (replay demo):** recorded the night's real keyed runs (BONK,
+  dogwifhat, Jupiter, a 15/100 radar find, BONK's top-holder wallet,
+  the fresh radar) and built a static replay twin of the UI into
+  `docs/` for GitHub Pages — same renderer, citation chips, chart,
+  wallet view and radar table, driven entirely by the recordings in
+  `replay-data/`, with a bilingual "replay mode" notice. Chosen by the
+  user as the submission's demo link (no hosted backend).
 
 **Inspiration, not a reskin:** the citation architecture (every figure
 traceable to a recorded API call) was inspired by the official Long Tail
