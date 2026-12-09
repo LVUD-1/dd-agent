@@ -13,6 +13,68 @@ const statusEl = document.getElementById('dd-status');
 const mainEl = document.getElementById('dd-main');
 const memoEl = document.getElementById('dd-memo');
 const callListEl = document.getElementById('dd-call-list');
+const chartWrapEl = document.getElementById('dd-chart-wrap');
+const chartEl = document.getElementById('dd-chart');
+const chartSourceEl = document.getElementById('dd-chart-source');
+
+const priceFmt = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumSignificantDigits: 5,
+});
+
+/**
+ * Hand-drawn SVG line chart of the daily price series (no chart library).
+ * Points come from the /api/dd `history` field: [{ ts (unix seconds),
+ * price }]. Renders min/max price labels and first/last date labels.
+ */
+function renderChart(history) {
+  const points = history && Array.isArray(history.points) ? history.points : [];
+  if (points.length < 2) {
+    chartWrapEl.hidden = true;
+    chartEl.innerHTML = '';
+    return;
+  }
+  const W = 720;
+  const H = 240;
+  const PAD = { top: 14, right: 10, bottom: 24, left: 10 };
+  const prices = points.map((p) => p.price);
+  let min = Math.min(...prices);
+  let max = Math.max(...prices);
+  if (max === min) {
+    max = min * 1.01 + 1e-12;
+    min = min * 0.99;
+  }
+  const span = max - min;
+  min -= span * 0.05;
+  max += span * 0.05;
+  const x = (i) => PAD.left + (i / (points.length - 1)) * (W - PAD.left - PAD.right);
+  const y = (v) => PAD.top + (1 - (v - min) / (max - min)) * (H - PAD.top - PAD.bottom);
+  const line = points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.price).toFixed(1)}`)
+    .join(' ');
+  const area =
+    `${line} L${x(points.length - 1).toFixed(1)},${(H - PAD.bottom).toFixed(1)} ` +
+    `L${x(0).toFixed(1)},${(H - PAD.bottom).toFixed(1)} Z`;
+  const dateOf = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+  const first = points[0];
+  const last = points[points.length - 1];
+  const changePct = ((last.price - first.price) / first.price) * 100;
+  chartEl.innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily price chart">` +
+    `<path class="chart-area" d="${area}"></path>` +
+    `<path class="chart-line" d="${line}"></path>` +
+    `<line class="chart-axis" x1="${PAD.left}" y1="${H - PAD.bottom}" x2="${W - PAD.right}" y2="${H - PAD.bottom}"></line>` +
+    `<text class="chart-label" x="${PAD.left}" y="${PAD.top - 2}">high ${escHtml(priceFmt.format(Math.max(...prices)))}</text>` +
+    `<text class="chart-label" x="${PAD.left}" y="${H - PAD.bottom - 4}">low ${escHtml(priceFmt.format(Math.min(...prices)))}</text>` +
+    `<text class="chart-label" x="${PAD.left}" y="${H - 6}">${escHtml(dateOf(first.ts))}</text>` +
+    `<text class="chart-label" x="${W - PAD.right}" y="${H - 6}" text-anchor="end">${escHtml(dateOf(last.ts))}</text>` +
+    '</svg>';
+  chartSourceEl.textContent =
+    `— ${history.source === 'market_chart' ? 'aggregated CoinGecko market_chart' : 'largest pool daily closes'}` +
+    `${history.callId ? ` [${history.callId}]` : ''} · ${changePct >= 0 ? '+' : ''}${changePct.toFixed(1)}% over the window`;
+  chartWrapEl.hidden = false;
+}
 
 function escHtml(s) {
   return s
@@ -137,12 +199,14 @@ form.addEventListener('submit', async (ev) => {
       statusEl.textContent = `Could not complete the run: ${body.error || res.status}`;
       if (Array.isArray(body.calls)) {
         renderCalls(body.calls);
+        renderChart(null);
         mainEl.hidden = false;
         memoEl.innerHTML = '';
       }
       return;
     }
     memoEl.innerHTML = renderMarkdown(body.memo);
+    renderChart(body.history);
     renderCalls(body.calls);
     mainEl.hidden = false;
     statusEl.textContent = body.keyRejected

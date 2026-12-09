@@ -146,9 +146,31 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
   lines.push('');
 
   // ---------------------------------------------------------- price history
-  lines.push('## Price history (largest pool, daily)');
+  lines.push('## Price history (30d)');
   lines.push('');
-  if (facts.ohlcv.length >= 2) {
+  if (facts.priceHistory.length >= 2) {
+    const pts = facts.priceHistory;
+    const first = pts[0] as (typeof pts)[number];
+    const last = pts[pts.length - 1] as (typeof pts)[number];
+    const changePct = ((last.price - first.price) / first.price) * 100;
+    const high = Math.max(...pts.map((p) => p.price));
+    const low = Math.min(...pts.map((p) => p.price));
+    lines.push(
+      `- **Source:** ${cite(facts.priceHistoryCallId, 'aggregated daily prices from CoinGecko market_chart')} ` +
+        `(the DEX pool series below it in Sources is the fallback).`,
+    );
+    lines.push(
+      `- **Window:** ${cite(facts.priceHistoryCallId, `${dateOf(first.ts)} → ${dateOf(last.ts)}`)} ` +
+        `(${pts.length} daily points)`,
+    );
+    lines.push(
+      `- **Close change over window:** ${cite(facts.priceHistoryCallId, fmtPct(changePct, true))} ` +
+        `(${fmtPrice(first.price)} → ${fmtPrice(last.price)})`,
+    );
+    lines.push(
+      `- **Range:** high ${cite(facts.priceHistoryCallId, fmtPrice(high))} · low ${cite(facts.priceHistoryCallId, fmtPrice(low))}`,
+    );
+  } else if (facts.ohlcv.length >= 2) {
     const first = facts.ohlcv[0] as (typeof facts.ohlcv)[number];
     const last = facts.ohlcv[facts.ohlcv.length - 1] as (typeof facts.ohlcv)[number];
     const changePct = ((last.close - first.close) / first.close) * 100;
@@ -156,6 +178,10 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
     const low = Math.min(...facts.ohlcv.map((d) => d.low));
     const avgVol =
       facts.ohlcv.reduce((s, d) => s + d.volumeUsd, 0) / facts.ohlcv.length;
+    lines.push(
+      `- **Source:** ${cite(facts.ohlcvCallId, 'daily candles of the largest pool')} ` +
+        `(aggregated market_chart data was not available for this token).`,
+    );
     lines.push(
       `- **Window:** ${cite(facts.ohlcvCallId, `${dateOf(first.ts)} → ${dateOf(last.ts)}`)} ` +
         `(${facts.ohlcv.length} daily candles)`,
@@ -169,7 +195,7 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
     );
     lines.push(`- **Average daily volume (this pool):** ${cite(facts.ohlcvCallId, fmtUsd(avgVol))}`);
   } else {
-    lines.push('_Insufficient price history was returned for the largest pool._');
+    lines.push('_Insufficient price history was returned (neither aggregated market_chart data nor the largest pool\'s candles had enough points)._');
   }
   lines.push('');
 
@@ -296,6 +322,43 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
     );
   } else {
     lines.push('_No trading activity data was returned._');
+  }
+  lines.push('');
+
+  // ---------------------------------------------------------- comparables
+  lines.push('## Comparables (same category)');
+  lines.push('');
+  {
+    const comp = facts.comparables;
+    if (comp.status === 'ok' && comp.category) {
+      const others = comp.categories
+        .filter((c) => c.name !== comp.category?.name)
+        .map((c) => c.name);
+      lines.push(
+        `- **Category:** ${cite(comp.categoriesCallId, comp.category.name)}` +
+          (others.length > 0
+            ? ` (CoinGecko also lists: ${others.join(', ')}; peers below are the first category with a resolvable id)`
+            : '') +
+          '.',
+      );
+      lines.push(
+        `- **Peers by market cap** ${cite(comp.marketsCallId, `(top ${comp.tokens.length} of the category)`)}:`,
+      );
+      lines.push('');
+      lines.push('| Token | Market cap | 24h change |');
+      lines.push('|---|---:|---:|');
+      for (const t of comp.tokens.slice(0, 8)) {
+        const isSubject = core?.coinId !== null && t.coinId === core?.coinId;
+        const label = `${esc(t.name)} (${esc(t.symbol)})${isSubject ? ' ◆ this token' : ''}`;
+        lines.push(
+          `| ${label} | ${fmtUsd(t.marketCapUsd)} | ${fmtPct(t.priceChange24hPct, true)} |`,
+        );
+      }
+      lines.push('');
+      lines.push(`_Peer figures: [${comp.marketsCallId ?? '—'}] (see Sources)._`);
+    } else {
+      lines.push(`_${comp.note ?? 'Category comparables are unavailable for this token.'}_`);
+    }
   }
   lines.push('');
 

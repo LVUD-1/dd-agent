@@ -71,10 +71,26 @@ async function handleDd(req: IncomingMessage, res: ServerResponse): Promise<void
       return;
     }
     const readout = scoreToken(facts);
+    // Price-history series for the UI chart: aggregated market_chart points
+    // when available, otherwise the top pool's daily closes (the same
+    // preference order the memo's history section uses).
+    const history =
+      facts.priceHistory.length >= 2
+        ? {
+            source: 'market_chart',
+            callId: facts.priceHistoryCallId,
+            points: facts.priceHistory.map((p) => ({ ts: p.ts, price: p.price })),
+          }
+        : {
+            source: 'pool-ohlcv',
+            callId: facts.ohlcvCallId,
+            points: facts.ohlcv.map((d) => ({ ts: d.ts, price: d.close })),
+          };
     sendJson(res, 200, {
       memo: renderMemo(facts, readout),
       readout,
       calls: facts.calls,
+      history,
       resolved: {
         address: facts.resolved.address,
         via: facts.resolved.via,

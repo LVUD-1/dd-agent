@@ -26,8 +26,11 @@ import {
   dig,
   num,
   str,
+  type CoinCategory,
+  type ComparableToken,
   type OhlcvDay,
   type Pool,
+  type PricePoint,
   type RecentTradesSummary,
   type TokenCore,
   type TokenInfo,
@@ -36,6 +39,11 @@ import {
 
 export const NETWORK = 'solana';
 const GT_BASE = 'https://api.geckoterminal.com/api/v2';
+/** CoinGecko's main API without a key (very low rate limits; the keyed path
+ * goes through the SDK). Used as the public transport for the non-onchain
+ * endpoints (market_chart, categories, markets) that GeckoTerminal lacks. */
+const CG_PUBLIC_BASE = 'https://api.coingecko.com/api/v3';
+const CG_PUBLIC_VIA = 'CoinGecko public API (no key)';
 
 export interface CallRecord {
   /** Citation id used by the memo: "c1", "c2", ... */
@@ -129,6 +137,7 @@ export class ToolRegistry {
     publicEndpoint: string,
     sdkFn: () => Promise<T>,
     publicFn: () => Promise<T>,
+    publicVia = 'GeckoTerminal public API',
   ): Promise<Executed<T>> {
     if (this.sdk && !this.keyRejectedFlag) {
       try {
@@ -144,8 +153,8 @@ export class ToolRegistry {
       return {
         data,
         via: this.keyRejectedFlag
-          ? 'GeckoTerminal public API (fallback — configured CoinGecko key rejected, HTTP 401)'
-          : 'GeckoTerminal public API',
+          ? `${publicVia} (fallback — configured CoinGecko key rejected, HTTP 401)`
+          : publicVia,
         endpoint: publicEndpoint,
       };
     } catch (err) {
@@ -170,6 +179,7 @@ export class ToolRegistry {
     endpoint: string,
     params: Record<string, string>,
     body: () => Promise<Executed<T>>,
+    publicVia = 'GeckoTerminal public API',
   ): Promise<ToolOutcome<T>> {
     const fetchedAt = new Date().toISOString();
     try {
@@ -199,11 +209,11 @@ export class ToolRegistry {
         via:
           err instanceof HttpError
             ? this.keyRejectedFlag
-              ? 'GeckoTerminal public API (fallback — configured CoinGecko key rejected, HTTP 401)'
-              : 'GeckoTerminal public API'
+              ? `${publicVia} (fallback — configured CoinGecko key rejected, HTTP 401)`
+              : publicVia
             : this.sdk
               ? this.sdkVia
-              : 'GeckoTerminal public API',
+              : publicVia,
         endpoint:
           typeof attemptedEndpoint === 'string' ? attemptedEndpoint : endpoint,
         params,
@@ -399,6 +409,162 @@ export class ToolRegistry {
         );
         return { data, via, endpoint };
       },
+    );
+  }
+
+  /**
+   * Aggregated daily price history from /coins/{id}/market_chart.
+   * Preferred history source when the token has a CoinGecko coin id; the
+   * pool-OHLCV series remains the fallback (see gather.ts).
+   */
+  async marketChart(coinId: string, days = 30): Promise<ToolOutcome<PricePoint[]>> {
+    const sdkEndpoint = `/api/v3/coins/${coinId}/market_chart`;
+    const publicEndpoint = `/api/v3/coins/${coinId}/market_chart`;
+    const params = { id: coinId, vs_currency: 'usd', days: String(days), interval: 'daily' };
+    return this.execute(
+      'marketChart',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      params,
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).coins.marketChart.get(coinId, {
+              days: String(days),
+              vs_currency: 'usd',
+              interval: 'daily',
+            });
+            return normalizeMarketChart(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${CG_PUBLIC_BASE}/coins/${coinId}/market_chart?vs_currency=usd&days=${days}&interval=daily`,
+            );
+            return normalizeMarketChart(raw);
+          },
+          CG_PUBLIC_VIA,
+        );
+        return { data, via, endpoint };
+      },
+      CG_PUBLIC_VIA,
+    );
+  }
+
+  /**
+   * The categories CoinGecko assigns to a coin (GET /coins/{id} with
+   * categories details). Ids come from categories_details when the API
+   * provides them; otherwise only names are returned and the caller
+   * resolves ids through categoryList().
+   */
+  async coinCategories(coinId: string): Promise<ToolOutcome<CoinCategory[]>> {
+    const sdkEndpoint = `/api/v3/coins/${coinId}`;
+    const publicEndpoint = `/api/v3/coins/${coinId}`;
+    const params = { id: coinId, include_categories_details: 'true' };
+    return this.execute(
+      'coinCategories',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      params,
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).coins.getID(coinId, {
+              include_categories_details: true,
+              localization: false,
+              tickers: false,
+              market_data: false,
+              sparkline: false,
+            });
+            return normalizeCoinCategories(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${CG_PUBLIC_BASE}/coins/${coinId}?localization=false&tickers=false` +
+                '&market_data=false&sparkline=false&include_categories_details=true',
+            );
+            return normalizeCoinCategories(raw);
+          },
+          CG_PUBLIC_VIA,
+        );
+        return { data, via, endpoint };
+      },
+      CG_PUBLIC_VIA,
+    );
+  }
+
+  /** All CoinGecko categories (id + name) — used to resolve category ids. */
+  async categoryList(): Promise<ToolOutcome<{ id: string; name: string }[]>> {
+    const sdkEndpoint = '/api/v3/coins/categories/list';
+    const publicEndpoint = '/api/v3/coins/categories/list';
+    return this.execute(
+      'categoryList',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      {},
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).coins.categories.getList();
+            return normalizeCategoryList(raw);
+          },
+          async () => {
+            const raw = await fetchJson(`${CG_PUBLIC_BASE}/coins/categories/list`);
+            return normalizeCategoryList(raw);
+          },
+          CG_PUBLIC_VIA,
+        );
+        return { data, via, endpoint };
+      },
+      CG_PUBLIC_VIA,
+    );
+  }
+
+  /** Top tokens of one category by market cap (/coins/markets?category=…). */
+  async categoryMarkets(
+    categoryId: string,
+    limit = 10,
+  ): Promise<ToolOutcome<ComparableToken[]>> {
+    const sdkEndpoint = '/api/v3/coins/markets';
+    const publicEndpoint = '/api/v3/coins/markets';
+    const params = {
+      vs_currency: 'usd',
+      category: categoryId,
+      order: 'market_cap_desc',
+      per_page: String(limit),
+    };
+    return this.execute(
+      'categoryMarkets',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      params,
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).coins.markets.get({
+              vs_currency: 'usd',
+              category: categoryId,
+              order: 'market_cap_desc',
+              per_page: limit,
+              page: 1,
+            });
+            return normalizeCategoryMarkets(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${CG_PUBLIC_BASE}/coins/markets?vs_currency=usd&category=${encodeURIComponent(categoryId)}` +
+                `&order=market_cap_desc&per_page=${limit}&page=1`,
+            );
+            return normalizeCategoryMarkets(raw);
+          },
+          CG_PUBLIC_VIA,
+        );
+        return { data, via, endpoint };
+      },
+      CG_PUBLIC_VIA,
     );
   }
 
@@ -685,6 +851,80 @@ function normalizeHoldersChart(raw: unknown): {
     first: values.length > 0 ? (values[0] ?? null) : null,
     last: values.length > 0 ? (values[values.length - 1] ?? null) : null,
   };
+}
+
+function normalizeMarketChart(raw: unknown): PricePoint[] {
+  const prices = dig(raw, ['prices']);
+  if (!Array.isArray(prices)) return [];
+  // market_chart returns [ms, price] pairs; with interval=daily there can
+  // be more than one point per day intraday — keep the last point of each
+  // UTC day so the series is one close per day.
+  const byDay = new Map<string, PricePoint>();
+  for (const row of prices) {
+    if (!Array.isArray(row) || row.length < 2) continue;
+    const ms = num(row[0]);
+    const price = num(row[1]);
+    if (ms === null || price === null) continue;
+    const ts = Math.floor(ms / 1000);
+    const day = new Date(ts * 1000).toISOString().slice(0, 10);
+    byDay.set(day, { ts, price });
+  }
+  return [...byDay.values()].sort((a, b) => a.ts - b.ts);
+}
+
+function normalizeCoinCategories(raw: unknown): CoinCategory[] {
+  const out: CoinCategory[] = [];
+  const seen = new Set<string>();
+  const details = dig(raw, ['categories_details']);
+  if (Array.isArray(details)) {
+    for (const item of details) {
+      const name = str(dig(item, ['name']));
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push({ id: str(dig(item, ['id'])), name });
+    }
+  }
+  if (out.length === 0) {
+    const names = dig(raw, ['categories']);
+    if (Array.isArray(names)) {
+      for (const n of names) {
+        const name = str(n);
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        out.push({ id: null, name });
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeCategoryList(raw: unknown): { id: string; name: string }[] {
+  if (!Array.isArray(raw)) return [];
+  const out: { id: string; name: string }[] = [];
+  for (const item of raw) {
+    const id = str(dig(item, ['category_id']));
+    const name = str(dig(item, ['name']));
+    if (id && name) out.push({ id, name });
+  }
+  return out;
+}
+
+function normalizeCategoryMarkets(raw: unknown): ComparableToken[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ComparableToken[] = [];
+  for (const item of raw) {
+    const coinId = str(dig(item, ['id']));
+    if (!coinId) continue;
+    out.push({
+      coinId,
+      symbol: (str(dig(item, ['symbol'])) ?? '?').toUpperCase(),
+      name: str(dig(item, ['name'])) ?? coinId,
+      priceUsd: num(dig(item, ['current_price'])),
+      marketCapUsd: num(dig(item, ['market_cap'])),
+      priceChange24hPct: num(dig(item, ['price_change_percentage_24h'])),
+    });
+  }
+  return out;
 }
 
 function normalizeTopTraders(raw: unknown): { count: number; addresses: string[] } {

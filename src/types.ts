@@ -93,6 +93,30 @@ export interface RecentTradesSummary {
   largestTradeUsd: number | null;
 }
 
+/** One daily price point from CoinGecko's aggregated market_chart data. */
+export interface PricePoint {
+  /** Unix seconds, start of the UTC day. */
+  ts: number;
+  price: number;
+}
+
+/** A CoinGecko category as reported for a coin (id may need list lookup). */
+export interface CoinCategory {
+  /** Category id (slug) used by /coins/markets?category=…, when known. */
+  id: string | null;
+  name: string;
+}
+
+/** One row of a category comparables table (from /coins/markets). */
+export interface ComparableToken {
+  coinId: string;
+  symbol: string;
+  name: string;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  priceChange24hPct: number | null;
+}
+
 /** Parse an API numeric field (the APIs return numbers as strings). */
 export function num(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
