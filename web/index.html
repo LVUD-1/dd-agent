@@ -8,8 +8,14 @@
 </head>
 <body>
 <header>
-  <h1>DD Agent</h1>
-  <p class="tagline">
+  <div class="header-row">
+    <h1>DD Agent</h1>
+    <div class="lang-toggle" role="group" aria-label="Language / 语言">
+      <button type="button" id="lang-en" class="active">EN</button>
+      <button type="button" id="lang-zh">中文</button>
+    </div>
+  </div>
+  <p class="tagline" id="dd-tagline">
     Due diligence on any Solana token. Paste a mint address or a ticker —
     every figure in the memo cites the CoinGecko API call behind it.
   </p>
@@ -23,18 +29,18 @@
 
 <main id="dd-main" hidden>
   <section id="dd-chart-wrap" hidden aria-label="Price history chart">
-    <h2>Price history (30d) <span id="dd-chart-source" class="chart-source"></span></h2>
+    <h2><span id="dd-chart-title">Price history (30d)</span> <span id="dd-chart-source" class="chart-source"></span></h2>
     <div id="dd-chart"></div>
   </section>
   <section id="dd-memo" aria-label="Due-diligence memo"></section>
   <aside id="dd-sources" aria-label="Sources">
-    <h2>Sources — the calls behind every figure</h2>
+    <h2 id="dd-sources-title">Sources — the calls behind every figure</h2>
     <ol id="dd-call-list"></ol>
   </aside>
 </main>
 
 <footer>
-  <p>Data by CoinGecko API. The risk readout is DD Agent's own deterministic
+  <p id="dd-footer-note">Data by CoinGecko API. The risk readout is DD Agent's own deterministic
   computation over that data (rules published in <code>src/score.ts</code>),
   not a CoinGecko field. Research tooling, not financial advice.</p>
 </footer>

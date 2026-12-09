@@ -37,9 +37,18 @@ Or from the command line:
 npm run dd -- DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 --out memo.md
 npm run dd -- BONK                 # ticker resolution (ambiguity is disclosed)
 npm run dd -- <address> --json facts.json   # also dump the cited facts + score
+npm run dd -- BONK --lang zh       # memo in Simplified Chinese (figures/score identical)
 npm test                           # 7 tests: scorer rules + mocked-fetch pipeline (no network)
 npm run typecheck
 ```
+
+**Language.** The web UI has an EN / 中文 toggle (English stays the
+default; the choice is remembered per browser), and the CLI accepts
+`--lang zh`. The whole experience — UI labels, memo sections, rule names
+and the risk readout — renders in Simplified Chinese; figures, citations
+and the score are identical in both languages (presentation only, the
+scoring rules do not change). Switching language in the UI re-renders
+from the server's cached facts, so it makes no new API calls.
 
 **Keys.** With **no key**, the agent runs on public data — the GeckoTerminal
 public API (the same onchain dataset that backs CoinGecko's `/onchain/*`

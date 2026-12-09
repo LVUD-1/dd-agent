@@ -1,18 +1,25 @@
 /**
  * Web server (skeleton, Dec 8): serves the static UI from web/ and exposes
- * POST /api/dd { query } → { memo, readout, calls, resolved, gatheredAt }.
+ * POST /api/dd { query, lang? } → { memo, readout, calls, resolved,
+ * gatheredAt, lang }.
  *
  * The CoinGecko API key stays server-side: it is read from .env by
  * loadConfig() in this process only and is never sent to the browser.
  * The pipeline per request is the same deterministic one the CLI runs
  * (resolve → gather → score → memo) — no model key is involved anywhere.
+ *
+ * `lang` is 'en' (default) or 'zh' (Simplified Chinese) and only changes
+ * the rendered prose. Gathered facts are cached per query for a few
+ * minutes, so switching language re-scores and re-renders from the same
+ * facts without any new CoinGecko API calls.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.ts';
-import { gatherFacts } from './gather.ts';
+import { gatherFacts, type GatheredFacts } from './gather.ts';
+import { apiError, parseLang, type Lang } from './i18n.ts';
 import { renderMemo } from './memo.ts';
 import { scoreToken } from './score.ts';
 import { ToolRegistry } from './tools.ts';
@@ -46,17 +53,61 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// ------------------------------------------------------------- run cache
+// A language switch must not burn API calls: keep the gathered facts per
+// query for a few minutes and re-render from them in the other language.
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 64;
+
+interface CachedRun {
+  facts: GatheredFacts;
+  keyRejected: boolean;
+  expiresAt: number;
+}
+
+const runCache = new Map<string, CachedRun>();
+
+function cacheGet(query: string): CachedRun | null {
+  const hit = runCache.get(query);
+  if (!hit) return null;
+  if (hit.expiresAt < Date.now()) {
+    runCache.delete(query);
+    return null;
+  }
+  return hit;
+}
+
+function cachePut(query: string, run: CachedRun): void {
+  runCache.set(query, run);
+  while (runCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = runCache.keys().next().value;
+    if (oldest === undefined) break;
+    runCache.delete(oldest);
+  }
+}
+
 async function handleDd(req: IncomingMessage, res: ServerResponse): Promise<void> {
   let query = '';
+  let lang: Lang = 'en';
   try {
-    const parsed = JSON.parse(await readBody(req)) as { query?: unknown };
+    const parsed = JSON.parse(await readBody(req)) as {
+      query?: unknown;
+      lang?: unknown;
+    };
     query = typeof parsed.query === 'string' ? parsed.query.trim() : '';
+    lang = parseLang(parsed.lang);
   } catch {
-    sendJson(res, 400, { error: 'Request body must be JSON: { "query": "..." }' });
+    sendJson(res, 400, { error: apiError(lang, 'badJson') });
     return;
   }
   if (!query) {
-    sendJson(res, 400, { error: 'Field "query" (mint address or ticker) is required.' });
+    sendJson(res, 400, { error: apiError(lang, 'queryRequired') });
+    return;
+  }
+
+  const cached = cacheGet(query);
+  if (cached) {
+    sendRun(res, cached.facts, cached.keyRejected, lang);
     return;
   }
 
@@ -65,46 +116,61 @@ async function handleDd(req: IncomingMessage, res: ServerResponse): Promise<void
     const facts = await gatherFacts(registry, query);
     if (!facts.core) {
       sendJson(res, 502, {
-        error: 'Core market data could not be fetched for that query.',
+        error: apiError(lang, 'coreFailed'),
         calls: registry.calls,
       });
       return;
     }
-    const readout = scoreToken(facts);
-    // Price-history series for the UI chart: aggregated market_chart points
-    // when available, otherwise the top pool's daily closes (the same
-    // preference order the memo's history section uses).
-    const history =
-      facts.priceHistory.length >= 2
-        ? {
-            source: 'market_chart',
-            callId: facts.priceHistoryCallId,
-            points: facts.priceHistory.map((p) => ({ ts: p.ts, price: p.price })),
-          }
-        : {
-            source: 'pool-ohlcv',
-            callId: facts.ohlcvCallId,
-            points: facts.ohlcv.map((d) => ({ ts: d.ts, price: d.close })),
-          };
-    sendJson(res, 200, {
-      memo: renderMemo(facts, readout),
-      readout,
-      calls: facts.calls,
-      history,
-      resolved: {
-        address: facts.resolved.address,
-        via: facts.resolved.via,
-        ambiguous: facts.resolved.ambiguous,
-      },
-      gatheredAt: facts.gatheredAt,
+    cachePut(query, {
+      facts,
       keyRejected: registry.keyRejected,
+      expiresAt: Date.now() + CACHE_TTL_MS,
     });
+    sendRun(res, facts, registry.keyRejected, lang);
   } catch (err) {
     sendJson(res, 502, {
       error: err instanceof Error ? err.message : String(err),
       calls: registry.calls,
     });
   }
+}
+
+function sendRun(
+  res: ServerResponse,
+  facts: GatheredFacts,
+  keyRejected: boolean,
+  lang: Lang,
+): void {
+  const readout = scoreToken(facts, Date.now(), lang);
+  // Price-history series for the UI chart: aggregated market_chart points
+  // when available, otherwise the top pool's daily closes (the same
+  // preference order the memo's history section uses).
+  const history =
+    facts.priceHistory.length >= 2
+      ? {
+          source: 'market_chart',
+          callId: facts.priceHistoryCallId,
+          points: facts.priceHistory.map((p) => ({ ts: p.ts, price: p.price })),
+        }
+      : {
+          source: 'pool-ohlcv',
+          callId: facts.ohlcvCallId,
+          points: facts.ohlcv.map((d) => ({ ts: d.ts, price: d.close })),
+        };
+  sendJson(res, 200, {
+    memo: renderMemo(facts, readout, lang),
+    readout,
+    calls: facts.calls,
+    history,
+    resolved: {
+      address: facts.resolved.address,
+      via: facts.resolved.via,
+      ambiguous: facts.resolved.ambiguous,
+    },
+    gatheredAt: facts.gatheredAt,
+    keyRejected,
+    lang,
+  });
 }
 
 async function handleStatic(pathname: string, res: ServerResponse): Promise<void> {
