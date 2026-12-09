@@ -1,0 +1,117 @@
+{
+  "recordedOn": "2026-12-09",
+  "cases": [
+    {
+      "id": "bonk",
+      "kind": "token",
+      "symbol": "Bonk",
+      "name": "Bonk",
+      "address": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "score": 80,
+      "gatheredAt": "2026-12-09T14:15:35.314Z",
+      "callsOk": 11,
+      "callsTotal": 12,
+      "desc": {
+        "en": "The flagship demo case — a large Solana memecoin, with Analyst top-holder and holder-history data.",
+        "zh": "旗舰演示案例 —— Solana 大盘迷因币，含 Analyst 前十大持币与持币人数历史数据。"
+      },
+      "files": {
+        "en": "bonk.en.json",
+        "zh": "bonk.zh.json"
+      }
+    },
+    {
+      "id": "wif",
+      "kind": "token",
+      "symbol": "$WIF",
+      "name": "dogwifhat",
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "score": 90,
+      "gatheredAt": "2026-12-09T14:16:09.710Z",
+      "callsOk": 12,
+      "callsTotal": 12,
+      "desc": {
+        "en": "dogwifhat — one of the largest Solana memecoins (canonical mint, recorded by address).",
+        "zh": "dogwifhat —— Solana 头部迷因币之一（按官方合约地址录制）。"
+      },
+      "files": {
+        "en": "wif.en.json",
+        "zh": "wif.zh.json"
+      }
+    },
+    {
+      "id": "jup",
+      "kind": "token",
+      "symbol": "JUP",
+      "name": "Jupiter",
+      "address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "score": 90,
+      "gatheredAt": "2026-12-09T14:16:12.357Z",
+      "callsOk": 12,
+      "callsTotal": 12,
+      "desc": {
+        "en": "Jupiter — the token of Solana’s main DEX aggregator.",
+        "zh": "Jupiter —— Solana 主流 DEX 聚合器的代币。"
+      },
+      "files": {
+        "en": "jup.en.json",
+        "zh": "jup.zh.json"
+      }
+    },
+    {
+      "id": "thin",
+      "kind": "token",
+      "symbol": "RETIRE",
+      "name": "Buy And Retire",
+      "address": "GEKyagpT682inrSNydTdeEjRiRJL2RFMtmbCRdanxBtx",
+      "score": 15,
+      "gatheredAt": "2026-12-09T14:16:46.315Z",
+      "callsOk": 8,
+      "callsTotal": 8,
+      "desc": {
+        "en": "A minutes-old token from tonight’s radar, scoring 15/100 — thin data, three failed checks. The agent flags risk; it does not only praise.",
+        "zh": "今晚雷达刚发现的新币，仅 15/100 —— 数据稀薄、三项检查未通过。用来展示智能体如何标记风险，而不只是报喜。"
+      },
+      "files": {
+        "en": "thin.en.json",
+        "zh": "thin.zh.json"
+      }
+    },
+    {
+      "id": "wallet",
+      "kind": "wallet",
+      "symbol": "WALLET",
+      "name": "BONK top holder wallet",
+      "address": "51yZyDSnec4xnUv7XLRVYcDyV4x3wUtzrDcRaYbmQU5j",
+      "score": null,
+      "gatheredAt": "2026-12-09T14:16:50.675Z",
+      "callsOk": 2,
+      "callsTotal": 2,
+      "desc": {
+        "en": "Wallet due diligence — BONK’s largest holder: 96 holdings, top holding 78.1% of portfolio value.",
+        "zh": "钱包尽调 —— BONK 第一大持币钱包：96 项持仓，最大持仓占组合价值 78.1%。"
+      },
+      "files": {
+        "en": "wallet.en.json",
+        "zh": "wallet.zh.json"
+      }
+    },
+    {
+      "id": "radar",
+      "kind": "radar",
+      "symbol": "RADAR",
+      "name": "New-token radar",
+      "address": null,
+      "score": null,
+      "gatheredAt": "2026-12-09T14:16:37.716Z",
+      "desc": {
+        "en": "Tonight’s new-token radar — the 10 newest Solana pools, screened by the same rules and ranked.",
+        "zh": "今晚的新币雷达 —— 10 个最新 Solana 池子，用同一套规则筛查并排名。"
+      },
+      "files": {
+        "en": "radar.json",
+        "zh": "radar.json"
+      }
+    }
+  ]
+}
