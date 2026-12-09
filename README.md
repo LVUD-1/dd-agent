@@ -9,11 +9,6 @@ Built for the **Superteam Earn "Long Tail" hackathon — AI Agents track with
 CoinGecko data** (build window 1–15 Dec 2026; this project was built from
 scratch during the window — see "What was built during the hackathon").
 
-> Status: **in active development.** The deterministic core (data gathering,
-> risk scoring, cited memo) runs end-to-end today with no API key and no LLM.
-> The web UI, recorded replay demos and Analyst-plan sections land during the
-> build window per the schedule in `../BUILD-PLAN.md`.
-
 ## Why
 
 A trader about to buy a long-tail Solana token currently DYORs across five
@@ -21,76 +16,105 @@ tabs: a DEX screener for liquidity, an explorer for authorities, a chart for
 history, and gut feel for holder concentration. DD Agent does that pass in
 one run and — unlike a chat answer — **shows its work**: every number in the
 memo carries a citation id (`[c3]`) that resolves, in the memo's Sources
-section, to the recorded API call (endpoint, parameters, timestamp) behind
-it. If a figure can't be sourced, it isn't printed.
+section, to the recorded API call (endpoint, parameters, timestamp,
+transport) behind it. If a figure can't be sourced, it isn't printed.
 
 ## Setup
 
 Requirements: Node.js ≥ 22.
 
 ```bash
-git clone <this repo> dd-agent
+git clone https://github.com/LVUD-1/dd-agent.git
 cd dd-agent
 npm install
 cp .env.example .env   # optional: add your CoinGecko API key (see below)
-npm run dd -- DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 --out memo.md
+npm start              # web UI on http://localhost:8787
 ```
 
-With **no key**, the agent runs on the free GeckoTerminal public API (the
-same onchain dataset that backs CoinGecko's `/onchain/*` endpoints) at public
-rate limits, and the Analyst-only memo sections are marked unavailable.
-With a key in `.env` (`COINGECKO_API_KEY`, plus `COINGECKO_KEY_TIER=pro` for
-paid/Analyst keys or `demo` for a free demo key), all calls go through the
-official CoinGecko TypeScript SDK and the Analyst sections light up.
-
-Other commands:
+Or from the command line:
 
 ```bash
+npm run dd -- DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 --out memo.md
 npm run dd -- BONK                 # ticker resolution (ambiguity is disclosed)
 npm run dd -- <address> --json facts.json   # also dump the cited facts + score
-npm test                           # scorer smoke tests (no network)
+npm test                           # 7 tests: scorer rules + mocked-fetch pipeline (no network)
 npm run typecheck
 ```
 
-## How CoinGecko API is used
+**Keys.** With **no key**, the agent runs on public data — the GeckoTerminal
+public API (the same onchain dataset that backs CoinGecko's `/onchain/*`
+endpoints) plus CoinGecko's keyless public API for the aggregated endpoints —
+and the Analyst-only memo sections are marked unavailable, in the memo
+itself. With a key in `.env` (`COINGECKO_API_KEY`, plus
+`COINGECKO_KEY_TIER=pro` for paid/Analyst keys or `demo` for a free demo
+key), all calls go through the official CoinGecko TypeScript SDK and the
+Analyst sections light up. The key is read server-side only and is never
+sent to the browser. If a configured key is **rejected** (HTTP 401), the run
+degrades to the public dataset instead of failing, and every affected source
+line says so — the product never hard-depends on the key.
 
-_(Stub — finalized during the build; the endpoint map below is the live one.)_
+## How CoinGecko API is used
 
 CoinGecko is the agent's **only** data source and the core of the product.
 Every fetch is a named tool in `src/tools.ts`, executed through the official
 TypeScript SDK (`@coingecko/coingecko-typescript`, Apache-2.0) when a key is
-configured, or the GeckoTerminal public API (same dataset) when it is not.
-Each call is recorded with its endpoint, parameters and timestamp, and the
-memo cites the call id for every figure.
+configured, or the public APIs (same datasets) when it is not. Each call is
+recorded with its endpoint, parameters, timestamp and transport, and the
+memo cites the call id for every figure — the Sources section of any memo
+is the full audit trail.
 
 | Due-diligence need | Endpoint |
 |---|---|
 | Token identity + headline market data | `/onchain/networks/solana/tokens/{address}` |
 | GT Score, mint/freeze authority, holder distribution | `/onchain/networks/solana/tokens/{address}/info` |
 | Liquidity: pools, reserves, volumes | `/onchain/networks/solana/tokens/{address}/pools` |
-| DEX price history | `/onchain/networks/solana/pools/{pool}/ohlcv/day` |
+| DEX price history (fallback) | `/onchain/networks/solana/pools/{pool}/ohlcv/day` |
+| Aggregated price history (preferred) | `/coins/{id}/market_chart` |
 | Recent trades | `/onchain/networks/solana/tokens/{address}/trades` |
+| The coin's categories | `/coins/{id}` (with category details) |
+| Category market caps (peer-group choice) | `/coins/categories` |
+| Comparables: top tokens of a category | `/coins/markets?category=…` |
+| Ticker → mint resolution | `/search/pools` (GeckoTerminal) |
 | Top holders *(Analyst plan)* | `/onchain/networks/solana/tokens/{address}/top_holders` |
 | Holder-count history *(Analyst plan)* | `/onchain/networks/solana/tokens/{address}/holders_chart` |
 | Top traders *(Analyst plan, Beta)* | `/onchain/networks/solana/tokens/{address}/top_traders` |
 
+Two design points worth noting:
+
+- **History has two sources, cited either way.** When the token carries a
+  CoinGecko coin id, the memo's 30-day history comes from the aggregated
+  `/coins/{id}/market_chart`; otherwise it falls back to the largest DEX
+  pool's daily OHLCV. The memo states which source served, with its
+  citation.
+- **Comparables never guess a category.** The peer table uses the coin's
+  own CoinGecko categories, choosing the narrowest real peer group — the
+  category with the smallest positive market cap in `/coins/categories`
+  (chain "Ecosystem" entries report 0 there, so a much-bridged token like
+  BONK lands in *Solana Meme*, not *BNB Chain Ecosystem*). If a token has
+  no CoinGecko id, no categories, or no resolvable category id, the memo
+  says exactly that instead of inventing a peer group.
+
 Data is attributed wherever shown ("Data by CoinGecko API", per the
-CoinGecko attribution guide), in the memo footer and — once built — the UI.
+CoinGecko attribution guide), in the memo footer and the web UI.
 
 ## How Solana is used
-
-_(Stub — finalized during the build.)_
 
 The agent works entirely on **Solana onchain data** served by CoinGecko
 (network id `solana` throughout):
 
 - The input is a Solana **mint address** (or a ticker resolved to one, with
-  ambiguity disclosed — tickers are not unique on Solana).
+  ambiguity disclosed — tickers are not unique on Solana, and the memo
+  lists the other candidates when there are any).
 - Liquidity is read from **Solana DEX pools** (Raydium, Orca, Pump.fun, …
-  as returned by the API), including pool age, reserves and 24h flow.
+  as returned by the API), including pool age, reserves and 24h flow;
+  wrapped SOL (`So11111111111111111111111111111111111111112`) is the
+  reference quote asset in those pools.
 - Safety checks are Solana-native: **mint authority** and **freeze
-  authority** state, holder distribution across Solana wallets.
-- Price history is the top Solana pool's daily OHLCV.
+  authority** state, holder distribution across Solana wallets, the
+  top-holder wallet list and holder-count history (Analyst endpoints), and
+  recent on-chain trades.
+- Price history is CoinGecko's aggregated market data for the Solana
+  token, with the top Solana pool's daily OHLCV as fallback.
 
 No wallet connection or transaction is required; the Solana usage is the
 onchain data itself, which the listing accepts.
@@ -99,44 +123,93 @@ onchain data itself, which the listing accepts.
 
 The score (0–100) is **DD Agent's own deterministic computation** over
 CoinGecko data — not a CoinGecko field. Ten published rules (mint/freeze
-authority, GT Score, liquidity depth and concentration, holder concentration
-and count, 24h price stability, primary pool age, volume churn) each return
-PASS / WARN / FAIL / UNKNOWN with the evidence and its citations; a FAIL
-deducts 25, a WARN 10, and UNKNOWN deducts nothing but is always listed, so
-thin data can never masquerade as safety. The full rules live in
-`src/score.ts`.
+authority, GT Score, liquidity depth and concentration, holder
+concentration and count, 24h price stability, primary pool age, volume
+churn) each return PASS / WARN / FAIL / UNKNOWN with the evidence and its
+citations; a FAIL deducts 25, a WARN 10, and UNKNOWN deducts nothing but is
+always listed, so thin data can never masquerade as safety. The full rules
+live in `src/score.ts`.
 
 ## Architecture
 
 ```
 src/
   tools.ts    Tool registry: named CoinGecko calls, each recorded with a
-              citation id; SDK transport with key, GeckoTerminal fallback
-              without; Analyst-only tools feature-flagged.
+              citation id; SDK transport with a key, public fallback
+              without (incl. automatic fallback when a key is rejected);
+              Analyst-only tools feature-flagged.
   resolve.ts  Ticker/address → mint address (ambiguity disclosed).
-  gather.ts   Fixed-order orchestration of the tool set → cited facts.
+  gather.ts   Fixed-order orchestration of the tool set → cited facts,
+              incl. market_chart history and category comparables.
   score.ts    The ten deterministic risk rules.
   memo.ts     Template memo composer: figures + [cN] citations + Sources.
+  server.ts   Web server: serves web/, holds the key server-side,
+              POST /api/dd → memo + readout + call log + history series.
   cli.ts      Command-line entry point.
-examples/     A real generated memo (live data, dated in the file).
-test/         Scorer smoke tests with fabricated facts (no network).
+web/          Static UI (no framework): input, memo render, hand-drawn
+              SVG price chart, clickable citation chips that highlight
+              the matching Sources entry.
+examples/     Real generated memos (live data, dated in the files).
+docs/         Screenshots used below.
+test/         Scorer tests + mocked-fetch pipeline tests (no network).
 ```
 
 The core is deliberately **LLM-free**: gathering, scoring and memo
-composition are pure code, so the agent acts reliably on its own and a judge
-can reproduce any memo. An optional narration layer may be added later; the
-product never depends on a model key.
-
-## What was built during the hackathon
-
-- 2026-12-06 (ahead of the Dec 7 scaffold day): project scaffold, tool
-  registry with citation recording, Demo/public-tier data layer, CLI,
-  deterministic risk scorer, cited memo composer, first live end-to-end run.
-- _(Updated daily through Dec 15.)_
+composition are pure code, so the agent acts reliably on its own and a
+judge can reproduce any memo. The product never depends on a model key.
 
 ## Screenshots
 
-_(2–4 screenshots/GIFs land with the web UI during the build window.)_
+Input — paste a mint address or ticker:
+
+![Input state](docs/screenshot-1-landing.png)
+
+A completed BONK memo with the 30-day price chart (hand-drawn SVG, data
+from `/coins/{id}/market_chart`, cited as `[c5]`):
+
+![BONK memo with price chart](docs/screenshot-2-memo.png)
+
+Every figure is a citation chip; clicking one highlights the exact API
+call behind it in the Sources panel:
+
+![Citation chip highlighting its Sources entry](docs/screenshot-3-citation.png)
+
+The risk readout — ten published rules, each with its evidence and
+citations:
+
+![Risk readout table](docs/screenshot-4-risk-readout.png)
+
+## What was built during the hackathon
+
+This project was created from scratch for this hackathon; everything below
+was built inside the 1–15 Dec 2026 window (commit history is the record):
+
+- **Dec 6:** scaffold, tool registry with per-call citation recording,
+  public-tier data layer, resolver, deterministic risk scorer, cited memo
+  composer, CLI; first live end-to-end run (BONK).
+- **Dec 7:** web UI (memo render, clickable citation chips, Sources
+  panel); key-rejection robustness — a configured key that CoinGecko
+  rejects (HTTP 401) now degrades the run to the public dataset with the
+  fallback disclosed in Sources, instead of killing the run.
+- **Dec 8:** the real Analyst key landed — SDK transport exercised live;
+  top-holder list, holder-count history and the trades section lit up
+  (top_traders still returns an upstream 404 — Beta endpoint; the memo
+  discloses the failed call rather than inventing data).
+- **Dec 9:** category comparables (`/coins/{id}` categories →
+  `/coins/categories` → `/coins/markets?category=…`) with the
+  narrowest-peer-group rule; aggregated history via
+  `/coins/{id}/market_chart` (pool OHLCV kept as fallback); hand-drawn
+  SVG price chart in the web UI; mocked-fetch pipeline tests (happy
+  path, Analyst degradation, key-rejected fallback); README finalized;
+  screenshots.
+
+**Inspiration, not a reskin:** the citation architecture (every figure
+traceable to a recorded API call) was inspired by the official Long Tail
+Builder Kit's `market-agent` recipe, whose pattern we studied and adapted.
+All code in this repo is our own, written for a different product (token
+due diligence, not a wallet news brief): a different tool set and endpoint
+mix, a deterministic rule-based risk scorer, and our own UI. The CoinGecko
+TypeScript SDK is used as a regular Apache-2.0 dependency.
 
 ## License
 
