@@ -117,6 +117,24 @@ export interface ComparableToken {
   priceChange24hPct: number | null;
 }
 
+/** One token holding of a wallet (from the wallet balances endpoint). */
+export interface WalletHolding {
+  tokenAddress: string;
+  symbol: string;
+  name: string;
+  /** Human-readable token amount (already decimal-adjusted upstream). */
+  balance: number | null;
+  priceUsd: number | null;
+  valueUsd: number | null;
+}
+
+/** Wallet-level PnL totals (from the wallet PnL endpoint). */
+export interface WalletPnl {
+  realizedUsd: number | null;
+  unrealizedUsd: number | null;
+  tokensTraded: number | null;
+}
+
 /** Parse an API numeric field (the APIs return numbers as strings). */
 export function num(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;

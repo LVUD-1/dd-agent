@@ -35,6 +35,8 @@ import {
   type TokenCore,
   type TokenInfo,
   type TopHolder,
+  type WalletHolding,
+  type WalletPnl,
 } from './types.ts';
 
 export const NETWORK = 'solana';
@@ -689,6 +691,145 @@ export class ToolRegistry {
       },
     );
   }
+
+  // ------------------------------------------------ wallet tools (key-gated)
+  // The wallet endpoints exist only on the CoinGecko API (no GeckoTerminal
+  // public equivalent), so without a key they report themselves unavailable
+  // — same honesty pattern as the Analyst gate, different requirement: any
+  // CoinGecko key (Demo included) serves balances.
+
+  private keyGate<T>(tool: string): ToolOutcome<T> | null {
+    if (this.sdk && !this.keyRejectedFlag) return null;
+    if (this.sdk && this.keyRejectedFlag) {
+      return {
+        data: null,
+        call: null,
+        unavailable:
+          `${tool} requires a working CoinGecko API key; ` +
+          `${this.keyRejectionNote ?? 'the configured key was rejected'}, ` +
+          'so this section was not fetched.',
+      };
+    }
+    return {
+      data: null,
+      call: null,
+      unavailable:
+        `${tool} requires a CoinGecko API key (any plan, Demo included); ` +
+        'COINGECKO_API_KEY is not set, so this section was not fetched.',
+    };
+  }
+
+  /** Token balances of one wallet on Solana, valued in USD. Any key tier. */
+  async walletBalances(
+    walletAddress: string,
+  ): Promise<ToolOutcome<{ holdings: WalletHolding[]; totalValueUsd: number | null; totalHoldings: number | null }>> {
+    type Balances = {
+      holdings: WalletHolding[];
+      totalValueUsd: number | null;
+      totalHoldings: number | null;
+    };
+    const gated = this.keyGate<Balances>('wallet_balances');
+    if (gated) return gated;
+    const sdk = this.sdk as Coingecko;
+    const endpoint = `/api/v3/onchain/wallets/${walletAddress}/balances`;
+    return this.execute(
+      'walletBalances',
+      endpoint,
+      { wallet_address: walletAddress, networks: NETWORK },
+      async () => {
+        const raw: unknown = await sdk.onchain.wallets.balances.get(walletAddress, {
+          networks: NETWORK,
+          per_page: 100,
+          sort: 'value_usd_desc',
+        });
+        return { data: normalizeWalletBalances(raw), via: this.sdkVia };
+      },
+    );
+  }
+
+  /**
+   * Wallet PnL totals (realized / unrealized, all-time, Solana only).
+   * Paid-plan endpoint; when the plan does not serve it the call fails and
+   * the wallet memo states that plainly — PnL is never reconstructed from
+   * balances or otherwise fabricated.
+   */
+  async walletPnl(walletAddress: string): Promise<ToolOutcome<WalletPnl>> {
+    const gated = this.keyGate<WalletPnl>('wallet_pnl');
+    if (gated) return gated;
+    const sdk = this.sdk as Coingecko;
+    const endpoint = `/api/v3/onchain/wallets/${walletAddress}/pnl`;
+    return this.execute(
+      'walletPnl',
+      endpoint,
+      { wallet_address: walletAddress, networks: NETWORK },
+      async () => {
+        const raw: unknown = await sdk.onchain.wallets.pnl.get(walletAddress, {
+          networks: NETWORK,
+        });
+        return { data: normalizeWalletPnl(raw), via: this.sdkVia };
+      },
+    );
+  }
+
+  // ------------------------------------------- radar tools (pool discovery)
+
+  /**
+   * Newest Solana pools via the megafilter endpoint (keyed transport).
+   * Returns pools in the API's order (sorted newest-first by the caller).
+   * When the configured plan does not serve megafilter, the call fails and
+   * the radar falls back to newPools() — the recorded calls show both.
+   */
+  async megafilterPools(): Promise<ToolOutcome<Pool[]>> {
+    const gated = this.keyGate<Pool[]>('megafilter');
+    if (gated) return gated;
+    const sdk = this.sdk as Coingecko;
+    const endpoint = '/api/v3/onchain/pools/megafilter';
+    const params = {
+      networks: NETWORK,
+      sort: 'pool_created_at_desc',
+      include: 'base_token,quote_token,dex',
+    };
+    return this.execute('megafilterPools', endpoint, params, async () => {
+      const raw: unknown = await sdk.onchain.pools.megafilter.get({
+        networks: NETWORK,
+        sort: 'pool_created_at_desc',
+        include: 'base_token,quote_token,dex',
+      });
+      return { data: normalizePools(raw), via: this.sdkVia };
+    });
+  }
+
+  /** Latest Solana pools (dual transport: SDK, else GeckoTerminal public). */
+  async newPools(): Promise<ToolOutcome<Pool[]>> {
+    const sdkEndpoint = `/api/v3/onchain/networks/${NETWORK}/new_pools`;
+    const publicEndpoint = `/api/v2/networks/${NETWORK}/new_pools`;
+    const params = { network: NETWORK, include: 'base_token,quote_token,dex' };
+    return this.execute(
+      'newPools',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      params,
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).onchain.networks.newPools.getNetwork(
+              NETWORK,
+              { include: 'base_token,quote_token,dex' },
+            );
+            return normalizePools(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${GT_BASE}/networks/${NETWORK}/new_pools?include=base_token,quote_token,dex`,
+            );
+            return normalizePools(raw);
+          },
+        );
+        return { data, via, endpoint };
+      },
+    );
+  }
 }
 
 // ------------------------------------------------------------ normalizers
@@ -1000,4 +1141,48 @@ function normalizeTopTraders(raw: unknown): { count: number; addresses: string[]
     }
   }
   return { count: list.length, addresses };
+}
+
+function normalizeWalletBalances(raw: unknown): {
+  holdings: WalletHolding[];
+  totalValueUsd: number | null;
+  totalHoldings: number | null;
+} {
+  const a = attrs(raw);
+  const list = a['balances'];
+  const holdings: WalletHolding[] = [];
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (item === null || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      // The balances endpoint is cross-network; this product is Solana-only.
+      const network = str(rec['network']);
+      if (network !== null && network !== NETWORK) continue;
+      const tokenAddress = str(rec['address']);
+      if (!tokenAddress) continue;
+      holdings.push({
+        tokenAddress,
+        symbol: str(rec['symbol']) ?? '?',
+        name: str(rec['name']) ?? 'Unknown token',
+        balance: num(rec['balance']),
+        priceUsd: num(rec['price_usd']),
+        valueUsd: num(rec['value_usd']),
+      });
+    }
+  }
+  holdings.sort((x, y) => (y.valueUsd ?? 0) - (x.valueUsd ?? 0));
+  return {
+    holdings,
+    totalValueUsd: num(a['total_value_usd']),
+    totalHoldings: num(a['total_holdings']),
+  };
+}
+
+function normalizeWalletPnl(raw: unknown): WalletPnl {
+  const a = attrs(raw);
+  return {
+    realizedUsd: num(a['total_realized_pnl_usd']),
+    unrealizedUsd: num(a['total_unrealized_pnl_usd']),
+    tokensTraded: num(a['total_tokens']),
+  };
 }
