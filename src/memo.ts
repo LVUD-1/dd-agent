@@ -21,6 +21,7 @@ import {
   type Lang,
 } from './i18n.ts';
 import type { RiskReadout } from './score.ts';
+import { renderSummary } from './summary.ts';
 
 const compactUsd = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -110,6 +111,8 @@ export function renderMemo(
   }
   lines.push('');
   lines.push(S.banner(readout.score, readout.band, readout.counts));
+  lines.push('');
+  lines.push(renderSummary(facts, readout, lang));
   lines.push('');
 
   // ---------------------------------------------------------- market snapshot
