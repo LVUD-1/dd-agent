@@ -6,3 +6,5 @@ dist/
 data/cache/
 *.log
 .DS_Store
+data/watchlist.json
+data/radar-cache.json
