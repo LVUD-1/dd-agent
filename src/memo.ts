@@ -336,8 +336,11 @@ export function renderMemo(facts: GatheredFacts, readout: RiskReadout): string {
         .map((c) => c.name);
       lines.push(
         `- **Category:** ${cite(comp.categoriesCallId, comp.category.name)}` +
+          (comp.categoryMarketCapUsd !== null
+            ? ` (total category market cap ${cite(comp.categoryDataCallId, fmtUsd(comp.categoryMarketCapUsd))})`
+            : '') +
           (others.length > 0
-            ? ` (CoinGecko also lists: ${others.join(', ')}; peers below are the first category with a resolvable id)`
+            ? ` — chosen as the narrowest of the ${comp.categories.length} categories CoinGecko lists for this token (smallest positive category market cap; the others: ${others.join(', ')})`
             : '') +
           '.',
       );

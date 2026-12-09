@@ -522,6 +522,45 @@ export class ToolRegistry {
     );
   }
 
+  /**
+   * All CoinGecko categories with market data (/coins/categories). Used to
+   * pick the narrowest real peer group among a coin's categories: chain
+   * "Ecosystem" entries report a market cap of 0 here, so the smallest
+   * positive category market cap identifies the tightest thematic group.
+   */
+  async categoryData(): Promise<
+    ToolOutcome<{ id: string; name: string; marketCapUsd: number | null }[]>
+  > {
+    const sdkEndpoint = '/api/v3/coins/categories';
+    const publicEndpoint = '/api/v3/coins/categories';
+    return this.execute(
+      'categoryData',
+      this.sdk && !this.keyRejectedFlag ? sdkEndpoint : publicEndpoint,
+      { order: 'market_cap_desc' },
+      async () => {
+        const { data, via, endpoint } = await this.sdkOrPublic(
+          sdkEndpoint,
+          publicEndpoint,
+          async () => {
+            const raw: unknown = await (this.sdk as Coingecko).coins.categories.get({
+              order: 'market_cap_desc',
+            });
+            return normalizeCategoryData(raw);
+          },
+          async () => {
+            const raw = await fetchJson(
+              `${CG_PUBLIC_BASE}/coins/categories?order=market_cap_desc`,
+            );
+            return normalizeCategoryData(raw);
+          },
+          CG_PUBLIC_VIA,
+        );
+        return { data, via, endpoint };
+      },
+      CG_PUBLIC_VIA,
+    );
+  }
+
   /** Top tokens of one category by market cap (/coins/markets?category=…). */
   async categoryMarkets(
     categoryId: string,
@@ -893,6 +932,21 @@ function normalizeCoinCategories(raw: unknown): CoinCategory[] {
         seen.add(name);
         out.push({ id: null, name });
       }
+    }
+  }
+  return out;
+}
+
+function normalizeCategoryData(
+  raw: unknown,
+): { id: string; name: string; marketCapUsd: number | null }[] {
+  if (!Array.isArray(raw)) return [];
+  const out: { id: string; name: string; marketCapUsd: number | null }[] = [];
+  for (const item of raw) {
+    const id = str(dig(item, ['id']));
+    const name = str(dig(item, ['name']));
+    if (id && name) {
+      out.push({ id, name, marketCapUsd: num(dig(item, ['market_cap'])) });
     }
   }
   return out;

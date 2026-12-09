@@ -40,10 +40,14 @@ export interface ComparablesSection {
   note: string | null;
   /** Every category CoinGecko reports for the coin (may be empty). */
   categories: CoinCategory[];
-  /** The category the peer table was built from (first with a known id). */
+  /** The category the peer table was built from (narrowest by category
+   * market cap among the coin's categories — see gatherComparables). */
   category: CoinCategory | null;
+  /** Total market cap of the chosen category, when known. */
+  categoryMarketCapUsd: number | null;
   tokens: ComparableToken[];
   categoriesCallId: string | null;
+  categoryDataCallId: string | null;
   marketsCallId: string | null;
 }
 
@@ -155,10 +159,11 @@ export async function gatherFacts(
 }
 
 /**
- * Comparables: the coin's CoinGecko categories → the top tokens of the
- * first category whose id is known. No category is ever guessed: when the
- * coin has no CoinGecko id, no categories, or no resolvable category id,
- * the section reports exactly that and the memo says so plainly.
+ * Comparables: the coin's CoinGecko categories → the top tokens of one
+ * category (choice rule documented at the selection code below). No
+ * category is ever guessed: when the coin has no CoinGecko id, no
+ * categories, or no resolvable category id, the section reports exactly
+ * that and the memo says so plainly.
  */
 async function gatherComparables(
   registry: ToolRegistry,
@@ -169,8 +174,10 @@ async function gatherComparables(
     note: null,
     categories: [],
     category: null,
+    categoryMarketCapUsd: null,
     tokens: [],
     categoriesCallId: null,
+    categoryDataCallId: null,
     marketsCallId: null,
   };
   if (!coinId) {
@@ -202,9 +209,31 @@ async function gatherComparables(
     };
   }
 
-  // Resolve an id for the first category that lacks one via the list.
-  let chosen: CoinCategory | null = categories.find((c) => c.id !== null) ?? null;
+  // Category choice rule (deterministic, disclosed in the memo): among the
+  // coin's categories with a known id, prefer the one with the SMALLEST
+  // positive category market cap per /coins/categories — the narrowest real
+  // peer group. Chain "Ecosystem" categories report a market cap of 0 in
+  // that endpoint (a bridged token collects many of them), so they never
+  // win over a thematic category; if none has a positive cap, fall back to
+  // the first category with a known id.
+  const dataOutcome = await registry.categoryData();
+  const categoryDataCallId = callId(dataOutcome);
+  const capById = new Map<string, number | null>(
+    (dataOutcome.data ?? []).map((c) => [c.id, c.marketCapUsd]),
+  );
+  let chosen: CoinCategory | null = null;
+  let chosenCap: number | null = null;
+  for (const c of categories) {
+    if (!c.id) continue;
+    const cap = capById.get(c.id) ?? null;
+    if (cap !== null && cap > 0 && (chosenCap === null || cap < chosenCap)) {
+      chosen = c;
+      chosenCap = cap;
+    }
+  }
+  if (!chosen) chosen = categories.find((c) => c.id !== null) ?? null;
   if (!chosen) {
+    // No ids at all (names only): resolve the first match via the list.
     const listOutcome = await registry.categoryList();
     const list = listOutcome.data ?? [];
     for (const c of categories) {
@@ -222,10 +251,15 @@ async function gatherComparables(
       ...empty,
       categories,
       categoriesCallId,
+      categoryDataCallId,
       note:
         'None of the categories CoinGecko lists for this token could be ' +
         'matched to a category id, so no peer comparison is shown.',
     };
+  }
+  if (chosenCap === null) {
+    const cap = capById.get(chosen.id);
+    chosenCap = cap !== null && cap !== undefined && cap > 0 ? cap : null;
   }
 
   const marketsOutcome = await registry.categoryMarkets(chosen.id, 10);
@@ -236,7 +270,9 @@ async function gatherComparables(
       status: 'failed',
       categories,
       category: chosen,
+      categoryMarketCapUsd: chosenCap,
       categoriesCallId,
+      categoryDataCallId,
       marketsCallId,
       note: 'The category market data call failed (see Sources).',
     };
@@ -246,8 +282,10 @@ async function gatherComparables(
     note: null,
     categories,
     category: chosen,
+    categoryMarketCapUsd: chosenCap,
     tokens: marketsOutcome.data,
     categoriesCallId,
+    categoryDataCallId,
     marketsCallId,
   };
 }

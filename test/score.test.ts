@@ -66,8 +66,10 @@ function baseFacts(): GatheredFacts {
       note: null,
       categories: [],
       category: null,
+      categoryMarketCapUsd: null,
       tokens: [],
       categoriesCallId: null,
+      categoryDataCallId: null,
       marketsCallId: null,
     },
     analyst: {
